@@ -1,21 +1,28 @@
-import React, { useCallback, useEffect, useMemo, useState } from 'react';
-import { View, Text, StyleSheet, Pressable, Modal, ActivityIndicator } from 'react-native';
-import { Ionicons } from '@expo/vector-icons';
-import { Screen, Card, Badge } from '@/components/ui';
-import { colors, spacing, radius, currency } from '@/theme';
-import { useData } from '@/context/DataContext';
-import { printReceipt } from '@/lib/printer';
-import type { ReceiptData } from '@/lib/receipt';
-import type { SaleRecord } from '@/db/db';
+import React, { useCallback, useEffect, useMemo, useState } from "react";
+import {
+  View,
+  Text,
+  StyleSheet,
+  Pressable,
+  Modal,
+  ActivityIndicator,
+} from "react-native";
+import { Ionicons } from "@expo/vector-icons";
+import { Screen, Card, Badge } from "@/components/ui";
+import { colors, spacing, radius, currency } from "@/theme";
+import { useData } from "@/context/DataContext";
+import { printReceipt } from "@/lib/printer";
+import type { ReceiptData } from "@/lib/receipt";
+import type { SaleRecord } from "@/db/db";
 
-type PeriodKey = 'today' | 'yesterday' | 'last7' | 'month' | 'all';
+type PeriodKey = "today" | "yesterday" | "last7" | "month" | "all";
 
 const PERIODS: { key: PeriodKey; label: string; icon: any }[] = [
-  { key: 'today', label: 'Today', icon: 'today-outline' },
-  { key: 'yesterday', label: 'Yesterday', icon: 'arrow-back-outline' },
-  { key: 'last7', label: 'Last 7 days', icon: 'calendar-outline' },
-  { key: 'month', label: 'This month', icon: 'calendar-number-outline' },
-  { key: 'all', label: 'All time', icon: 'infinite-outline' },
+  { key: "today", label: "Today", icon: "today-outline" },
+  { key: "yesterday", label: "Yesterday", icon: "arrow-back-outline" },
+  { key: "last7", label: "Last 7 days", icon: "calendar-outline" },
+  { key: "month", label: "This month", icon: "calendar-number-outline" },
+  { key: "all", label: "All time", icon: "infinite-outline" },
 ];
 
 // Date prefixes (yyyy-mm-dd) computed in UTC to match how sales.created_at is
@@ -25,23 +32,25 @@ function rangeFor(key: PeriodKey): [string, string] | null {
   const now = new Date();
   const today = iso(now);
   switch (key) {
-    case 'today':
+    case "today":
       return [today, today];
-    case 'yesterday': {
+    case "yesterday": {
       const y = new Date(now);
       y.setUTCDate(y.getUTCDate() - 1);
       return [iso(y), iso(y)];
     }
-    case 'last7': {
+    case "last7": {
       const s = new Date(now);
       s.setUTCDate(s.getUTCDate() - 6);
       return [iso(s), today];
     }
-    case 'month': {
-      const first = new Date(Date.UTC(now.getUTCFullYear(), now.getUTCMonth(), 1));
+    case "month": {
+      const first = new Date(
+        Date.UTC(now.getUTCFullYear(), now.getUTCMonth(), 1),
+      );
       return [iso(first), today];
     }
-    case 'all':
+    case "all":
     default:
       return null;
   }
@@ -49,19 +58,21 @@ function rangeFor(key: PeriodKey): [string, string] | null {
 
 export default function Sales() {
   const { listSales, company, printer } = useData();
-  const [period, setPeriod] = useState<PeriodKey>('today');
+  const [period, setPeriod] = useState<PeriodKey>("today");
   const [pickerOpen, setPickerOpen] = useState(false);
   const [sales, setSales] = useState<SaleRecord[]>([]);
   const [loading, setLoading] = useState(true);
   const [expandedId, setExpandedId] = useState<number | null>(null);
   const [busyId, setBusyId] = useState<number | null>(null);
 
-  const periodLabel = PERIODS.find((p) => p.key === period)?.label ?? 'Today';
+  const periodLabel = PERIODS.find((p) => p.key === period)?.label ?? "Today";
 
   const load = useCallback(async () => {
     setLoading(true);
     const range = rangeFor(period);
-    const rows = range ? await listSales(range[0], range[1]) : await listSales();
+    const rows = range
+      ? await listSales(range[0], range[1])
+      : await listSales();
     setSales(rows);
     setLoading(false);
   }, [period, listSales]);
@@ -80,8 +91,9 @@ export default function Sales() {
 
   const doReprint = async (sale: SaleRecord) => {
     const receipt: ReceiptData = {
-      receiptNo: 'INV-' + sale.id,
-      dateTime: new Date(sale.createdAt).toLocaleString(),
+      receiptNo: "INV-" + sale.id,
+      date: new Date(sale.createdAt).toLocaleDateString(),
+      time: new Date(sale.createdAt).toLocaleTimeString(),
       cashier: sale.userName,
       company: {
         name: company.name,
@@ -90,7 +102,11 @@ export default function Sales() {
         tin: company.tin,
         vat: company.vat,
       },
-      items: sale.items.map((i) => ({ name: i.name, qty: i.qty, unitPrice: i.unitPrice })),
+      items: sale.items.map((i) => ({
+        name: i.name,
+        qty: i.qty,
+        unitPrice: i.unitPrice,
+      })),
       subtotal: sale.subtotal,
       tax: sale.tax,
       total: sale.total,
@@ -109,7 +125,7 @@ export default function Sales() {
   return (
     <Screen
       title="Sales"
-      subtitle={`${totals.count} sale${totals.count === 1 ? '' : 's'} · ${currency(totals.revenue)}`}
+      subtitle={`${totals.count} sale${totals.count === 1 ? "" : "s"} · ${currency(totals.revenue)}`}
       action={
         <Pressable style={s.periodBtn} onPress={() => setPickerOpen(true)}>
           <Ionicons name="funnel-outline" size={16} color={colors.primary} />
@@ -125,14 +141,19 @@ export default function Sales() {
       ) : sales.length === 0 ? (
         <View style={s.center}>
           <Ionicons name="receipt-outline" size={44} color={colors.textMuted} />
-          <Text style={s.emptyText}>No sales for {periodLabel.toLowerCase()}.</Text>
+          <Text style={s.emptyText}>
+            No sales for {periodLabel.toLowerCase()}.
+          </Text>
         </View>
       ) : (
         sales.map((sale) => {
           const open = expandedId === sale.id;
           const itemCount = sale.items.reduce((n, i) => n + i.qty, 0);
           return (
-            <Card key={sale.id} style={{ padding: 0, opacity: sale.reversed ? 0.7 : 1 }}>
+            <Card
+              key={sale.id}
+              style={{ padding: 0, opacity: sale.reversed ? 0.7 : 1 }}
+            >
               {/* Summary row */}
               <Pressable
                 style={s.row}
@@ -140,7 +161,11 @@ export default function Sales() {
               >
                 <View style={s.rowIcon}>
                   <Ionicons
-                    name={sale.paymentMethod === 'EcoCash' ? 'phone-portrait-outline' : 'cash-outline'}
+                    name={
+                      sale.paymentMethod === "EcoCash"
+                        ? "phone-portrait-outline"
+                        : "cash-outline"
+                    }
                     size={20}
                     color={colors.primary}
                   />
@@ -148,14 +173,23 @@ export default function Sales() {
                 <View style={{ flex: 1 }}>
                   <View style={s.rowTitleLine}>
                     <Text style={s.rowTitle}>INV-{sale.id}</Text>
-                    {sale.reversed ? <Badge text="Reversed" tone="danger" /> : null}
+                    {sale.reversed ? (
+                      <Badge text="Reversed" tone="danger" />
+                    ) : null}
                   </View>
                   <Text style={s.rowMeta}>
-                    {new Date(sale.createdAt).toLocaleString()} · {itemCount} item{itemCount === 1 ? '' : 's'} · {sale.paymentMethod}
+                    {new Date(sale.createdAt).toLocaleString()} · {itemCount}{" "}
+                    item{itemCount === 1 ? "" : "s"} · {sale.paymentMethod}
                   </Text>
                 </View>
-                <Text style={[s.rowTotal, sale.reversed && s.strike]}>{currency(sale.total)}</Text>
-                <Ionicons name={open ? 'chevron-up' : 'chevron-down'} size={18} color={colors.textMuted} />
+                <Text style={[s.rowTotal, sale.reversed && s.strike]}>
+                  {currency(sale.total)}
+                </Text>
+                <Ionicons
+                  name={open ? "chevron-up" : "chevron-down"}
+                  size={18}
+                  color={colors.textMuted}
+                />
               </Pressable>
 
               {/* Expanded detail */}
@@ -164,27 +198,50 @@ export default function Sales() {
                   {sale.items.map((it, idx) => (
                     <View key={idx} style={s.itemRow}>
                       <Text style={s.itemQty}>{it.qty}×</Text>
-                      <Text style={s.itemName} numberOfLines={1}>{it.name}</Text>
+                      <Text style={s.itemName} numberOfLines={1}>
+                        {it.name}
+                      </Text>
                       <Text style={s.itemAmt}>{currency(it.lineTotal)}</Text>
                     </View>
                   ))}
 
                   <View style={s.sep} />
-                  <DetailLine label="Subtotal" value={currency(sale.subtotal)} />
-                  <DetailLine label="Total" value={currency(sale.total)} strong />
-                  <DetailLine label={`Paid (${sale.paymentMethod})`} value={currency(sale.amountPaid)} />
+                  <DetailLine
+                    label="Subtotal"
+                    value={currency(sale.subtotal)}
+                  />
+                  <DetailLine
+                    label="Total"
+                    value={currency(sale.total)}
+                    strong
+                  />
+                  <DetailLine
+                    label={`Paid (${sale.paymentMethod})`}
+                    value={currency(sale.amountPaid)}
+                  />
                   <DetailLine label="Change" value={currency(sale.change)} />
-                  {sale.userName ? <DetailLine label="Cashier" value={sale.userName} /> : null}
-                  <DetailLine label="Date" value={new Date(sale.createdAt).toLocaleString()} />
+                  {sale.userName ? (
+                    <DetailLine label="Cashier" value={sale.userName} />
+                  ) : null}
+                  <DetailLine
+                    label="Date"
+                    value={new Date(sale.createdAt).toLocaleString()}
+                  />
 
                   <View style={s.actions}>
                     <Pressable
-                      style={[s.actionBtn, s.reprintBtn, busyId === sale.id && s.disabled]}
+                      style={[
+                        s.actionBtn,
+                        s.reprintBtn,
+                        busyId === sale.id && s.disabled,
+                      ]}
                       disabled={busyId === sale.id}
                       onPress={() => doReprint(sale)}
                     >
                       <Ionicons name="print-outline" size={18} color="#fff" />
-                      <Text style={s.reprintText}>{busyId === sale.id ? 'Working…' : 'Reprint'}</Text>
+                      <Text style={s.reprintText}>
+                        {busyId === sale.id ? "Working…" : "Reprint"}
+                      </Text>
                     </Pressable>
                   </View>
                 </View>
@@ -195,7 +252,12 @@ export default function Sales() {
       )}
 
       {/* Period picker bottom drawer */}
-      <Modal visible={pickerOpen} transparent animationType="slide" onRequestClose={() => setPickerOpen(false)}>
+      <Modal
+        visible={pickerOpen}
+        transparent
+        animationType="slide"
+        onRequestClose={() => setPickerOpen(false)}
+      >
         <Pressable style={s.backdrop} onPress={() => setPickerOpen(false)}>
           <View style={s.sheet}>
             <View style={s.sheetHandle} />
@@ -212,9 +274,21 @@ export default function Sales() {
                     setPickerOpen(false);
                   }}
                 >
-                  <Ionicons name={p.icon} size={20} color={active ? colors.primary : colors.textMuted} />
-                  <Text style={[s.optionText, active && s.optionTextActive]}>{p.label}</Text>
-                  {active ? <Ionicons name="checkmark" size={20} color={colors.primary} /> : null}
+                  <Ionicons
+                    name={p.icon}
+                    size={20}
+                    color={active ? colors.primary : colors.textMuted}
+                  />
+                  <Text style={[s.optionText, active && s.optionTextActive]}>
+                    {p.label}
+                  </Text>
+                  {active ? (
+                    <Ionicons
+                      name="checkmark"
+                      size={20}
+                      color={colors.primary}
+                    />
+                  ) : null}
                 </Pressable>
               );
             })}
@@ -225,7 +299,15 @@ export default function Sales() {
   );
 }
 
-function DetailLine({ label, value, strong }: { label: string; value: string; strong?: boolean }) {
+function DetailLine({
+  label,
+  value,
+  strong,
+}: {
+  label: string;
+  value: string;
+  strong?: boolean;
+}) {
   return (
     <View style={s.detailLine}>
       <Text style={[s.detailLabel, strong && s.detailStrong]}>{label}</Text>
@@ -236,33 +318,43 @@ function DetailLine({ label, value, strong }: { label: string; value: string; st
 
 const s = StyleSheet.create({
   periodBtn: {
-    flexDirection: 'row',
-    alignItems: 'center',
+    flexDirection: "row",
+    alignItems: "center",
     gap: 6,
     backgroundColor: colors.primarySoft,
     borderRadius: 999,
     paddingHorizontal: 14,
     paddingVertical: 8,
   },
-  periodBtnText: { color: colors.primary, fontWeight: '700', fontSize: 14 },
+  periodBtnText: { color: colors.primary, fontWeight: "700", fontSize: 14 },
 
-  center: { alignItems: 'center', justifyContent: 'center', gap: spacing.sm, paddingVertical: spacing.xl },
+  center: {
+    alignItems: "center",
+    justifyContent: "center",
+    gap: spacing.sm,
+    paddingVertical: spacing.xl,
+  },
   emptyText: { color: colors.textMuted, fontSize: 15 },
 
-  row: { flexDirection: 'row', alignItems: 'center', gap: spacing.sm, padding: spacing.md },
+  row: {
+    flexDirection: "row",
+    alignItems: "center",
+    gap: spacing.sm,
+    padding: spacing.md,
+  },
   rowIcon: {
     width: 40,
     height: 40,
     borderRadius: 10,
     backgroundColor: colors.primarySoft,
-    alignItems: 'center',
-    justifyContent: 'center',
+    alignItems: "center",
+    justifyContent: "center",
   },
-  rowTitleLine: { flexDirection: 'row', alignItems: 'center', gap: spacing.sm },
-  rowTitle: { fontSize: 15, fontWeight: '700', color: colors.text },
+  rowTitleLine: { flexDirection: "row", alignItems: "center", gap: spacing.sm },
+  rowTitle: { fontSize: 15, fontWeight: "700", color: colors.text },
   rowMeta: { fontSize: 12, color: colors.textMuted, marginTop: 2 },
-  rowTotal: { fontSize: 16, fontWeight: '800', color: colors.text },
-  strike: { textDecorationLine: 'line-through', color: colors.textMuted },
+  rowTotal: { fontSize: 16, fontWeight: "800", color: colors.text },
+  strike: { textDecorationLine: "line-through", color: colors.textMuted },
 
   detail: {
     borderTopWidth: 1,
@@ -271,31 +363,53 @@ const s = StyleSheet.create({
     gap: 4,
     backgroundColor: colors.bg,
   },
-  itemRow: { flexDirection: 'row', alignItems: 'center', gap: spacing.sm, paddingVertical: 2 },
-  itemQty: { fontSize: 13, fontWeight: '700', color: colors.textMuted, minWidth: 30 },
+  itemRow: {
+    flexDirection: "row",
+    alignItems: "center",
+    gap: spacing.sm,
+    paddingVertical: 2,
+  },
+  itemQty: {
+    fontSize: 13,
+    fontWeight: "700",
+    color: colors.textMuted,
+    minWidth: 30,
+  },
   itemName: { flex: 1, fontSize: 14, color: colors.text },
-  itemAmt: { fontSize: 14, fontWeight: '600', color: colors.text },
-  sep: { height: 1, backgroundColor: colors.border, marginVertical: spacing.sm },
-  detailLine: { flexDirection: 'row', justifyContent: 'space-between', paddingVertical: 2 },
+  itemAmt: { fontSize: 14, fontWeight: "600", color: colors.text },
+  sep: {
+    height: 1,
+    backgroundColor: colors.border,
+    marginVertical: spacing.sm,
+  },
+  detailLine: {
+    flexDirection: "row",
+    justifyContent: "space-between",
+    paddingVertical: 2,
+  },
   detailLabel: { fontSize: 14, color: colors.textMuted },
-  detailValue: { fontSize: 14, color: colors.text, fontWeight: '600' },
-  detailStrong: { fontSize: 16, fontWeight: '800', color: colors.text },
+  detailValue: { fontSize: 14, color: colors.text, fontWeight: "600" },
+  detailStrong: { fontSize: 16, fontWeight: "800", color: colors.text },
 
-  actions: { flexDirection: 'row', gap: spacing.sm, marginTop: spacing.md },
+  actions: { flexDirection: "row", gap: spacing.sm, marginTop: spacing.md },
   actionBtn: {
     flex: 1,
-    flexDirection: 'row',
-    alignItems: 'center',
-    justifyContent: 'center',
+    flexDirection: "row",
+    alignItems: "center",
+    justifyContent: "center",
     gap: 6,
     paddingVertical: 12,
     borderRadius: radius.md,
   },
   reprintBtn: { backgroundColor: colors.primary },
-  reprintText: { color: '#fff', fontWeight: '700', fontSize: 14 },
+  reprintText: { color: "#fff", fontWeight: "700", fontSize: 14 },
   disabled: { opacity: 0.5 },
 
-  backdrop: { flex: 1, backgroundColor: 'rgba(0,0,0,0.35)', justifyContent: 'flex-end' },
+  backdrop: {
+    flex: 1,
+    backgroundColor: "rgba(0,0,0,0.35)",
+    justifyContent: "flex-end",
+  },
   sheet: {
     backgroundColor: colors.surface,
     borderTopLeftRadius: radius.lg,
@@ -303,17 +417,29 @@ const s = StyleSheet.create({
     padding: spacing.lg,
     gap: spacing.xs,
   },
-  sheetHandle: { width: 40, height: 4, borderRadius: 2, backgroundColor: colors.border, alignSelf: 'center', marginBottom: spacing.sm },
-  sheetTitle: { fontSize: 17, fontWeight: '800', color: colors.text, marginBottom: spacing.sm },
+  sheetHandle: {
+    width: 40,
+    height: 4,
+    borderRadius: 2,
+    backgroundColor: colors.border,
+    alignSelf: "center",
+    marginBottom: spacing.sm,
+  },
+  sheetTitle: {
+    fontSize: 17,
+    fontWeight: "800",
+    color: colors.text,
+    marginBottom: spacing.sm,
+  },
   option: {
-    flexDirection: 'row',
-    alignItems: 'center',
+    flexDirection: "row",
+    alignItems: "center",
     gap: spacing.md,
     paddingVertical: 14,
     paddingHorizontal: spacing.md,
     borderRadius: radius.md,
   },
   optionActive: { backgroundColor: colors.primarySoft },
-  optionText: { flex: 1, fontSize: 15, fontWeight: '600', color: colors.text },
-  optionTextActive: { color: colors.primary, fontWeight: '800' },
+  optionText: { flex: 1, fontSize: 15, fontWeight: "600", color: colors.text },
+  optionTextActive: { color: colors.primary, fontWeight: "800" },
 });

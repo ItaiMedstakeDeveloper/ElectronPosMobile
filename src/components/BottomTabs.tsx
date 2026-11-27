@@ -1,6 +1,7 @@
 import React from 'react';
 import { View, Text, Pressable, StyleSheet } from 'react-native';
 import { Ionicons } from '@expo/vector-icons';
+import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { Link, usePathname } from 'expo-router';
 import { colors } from '@/theme';
 import { bottomTabsFor } from '@/navigation';
@@ -16,13 +17,17 @@ export function BottomTabs({ onMore, moreActive }: { onMore: () => void; moreAct
   const pathname = usePathname();
   const { count } = useCart();
   const { role } = useAuth();
+  const insets = useSafeAreaInsets();
   const bottomTabs = bottomTabsFor(role);
 
   const anyPrimaryActive = bottomTabs.some((t) => isActive(pathname, t.href));
   const moreHighlight = moreActive || !anyPrimaryActive;
 
+  // The parent SafeAreaView omits the bottom edge so this bar's background can
+  // reach the screen edge; we lift its contents above the Android system nav
+  // (gesture bar / back-home-recents buttons) by padding with the bottom inset.
   return (
-    <View style={s.bar}>
+    <View style={[s.bar, { paddingBottom: 8 + insets.bottom }]}>
       {bottomTabs.map((tab) => {
         const active = isActive(pathname, tab.href);
         const color = active ? colors.primary : colors.textMuted;
@@ -61,7 +66,6 @@ const s = StyleSheet.create({
     backgroundColor: colors.surface,
     borderTopWidth: 1,
     borderTopColor: colors.border,
-    paddingBottom: 8,
     paddingTop: 8,
     paddingHorizontal: 6,
     gap: 4,

@@ -124,6 +124,11 @@ export const navSections: NavSection[] = [
     icon: "id-card-outline",
     children: [
       {
+        label: "Company Details",
+        href: "/company",
+        icon: "business-outline",
+      },
+      {
         label: "Configure Printers",
         href: "/printers",
         icon: "print-outline",

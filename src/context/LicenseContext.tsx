@@ -30,7 +30,7 @@ const LicenseContext = createContext<LicenseState | null>(null);
 
 // Length of the free familiarisation period, in days. Single source of truth —
 // change this one number to change the trial length everywhere.
-export const TRIAL_DAYS = 27;
+export const TRIAL_DAYS = 14;
 
 const DAY_SEC = 86400;
 

@@ -63,7 +63,11 @@ export default function SignIn() {
     <SafeAreaView style={s.safe} edges={['top', 'bottom']}>
       <KeyboardAvoidingView
         style={s.flex}
-        behavior={Platform.OS === 'ios' ? 'padding' : undefined}
+        // Android runs edge-to-edge (SDK 54), which breaks the manifest's
+        // adjustResize — the window no longer shrinks for the keyboard, so lower
+        // fields get covered. Driving avoidance from JS keyboard events here
+        // works regardless of edge-to-edge.
+        behavior={Platform.OS === 'ios' ? 'padding' : 'height'}
       >
         <ScrollView
           contentContainerStyle={s.scroll}

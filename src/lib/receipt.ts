@@ -16,7 +16,8 @@ export type ReceiptItem = { name: string; qty: number; unitPrice: number };
 
 export type ReceiptData = {
   receiptNo: string;
-  dateTime: string; // human-readable
+  date: string; // human-readable date
+  time: string; // human-readable time
   cashier?: string | null;
   customer?: string | null;
   company: ReceiptCompany;
@@ -30,13 +31,16 @@ export type ReceiptData = {
   paymentRef?: string | null; // e.g. EcoCash number
 };
 
-import { currency } from '@/theme';
+import { currency } from "@/theme";
 
 // Amounts are stored in USD base; `currency()` renders them in the currently
 // selected display currency (USD or ZiG) so receipts match on-screen prices.
 const money = (n: number) => currency(Number.isFinite(n) ? n : 0);
 const esc = (s: string) =>
-  String(s ?? '').replace(/[&<>]/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;' }[c] as string));
+  String(s ?? "").replace(
+    /[&<>]/g,
+    (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;" })[c] as string,
+  );
 
 export function buildReceiptHtml(d: ReceiptData): string {
   const rows = d.items
@@ -46,11 +50,14 @@ export function buildReceiptHtml(d: ReceiptData): string {
         <td class="qty">${it.qty}</td>
         <td class="name">${esc(it.name)}</td>
         <td class="amt">${money(it.qty * it.unitPrice)}</td>
-      </tr>`
+      </tr>`,
     )
-    .join('');
+    .join("");
 
-  const taxLine = d.tax > 0 ? `<div class="row"><span>VAT</span><span>${money(d.tax)}</span></div>` : '';
+  const taxLine =
+    d.tax > 0
+      ? `<div class="row"><span>VAT</span><span>${money(d.tax)}</span></div>`
+      : "";
 
   return `<!DOCTYPE html>
 <html>
@@ -76,14 +83,15 @@ export function buildReceiptHtml(d: ReceiptData): string {
 </head>
 <body>
   <div class="center company">${esc(d.company.name)}</div>
-  ${d.company.address ? `<div class="center muted">${esc(d.company.address)}</div>` : ''}
-  ${d.company.phone ? `<div class="center muted">Tel: ${esc(d.company.phone)}</div>` : ''}
-  ${d.company.tin ? `<div class="center muted">TIN: ${esc(d.company.tin)}${d.company.vat ? ` · VAT: ${esc(d.company.vat)}` : ''}</div>` : ''}
+  ${d.company.address ? `<div class="center muted">${esc(d.company.address)}</div>` : ""}
+  ${d.company.phone ? `<div class="center muted">Tel: ${esc(d.company.phone)}</div>` : ""}
+  ${d.company.tin ? `<div class="center muted">TIN: ${esc(d.company.tin)}${d.company.vat ? ` · VAT: ${esc(d.company.vat)}` : ""}</div>` : ""}
   <hr />
   <div class="row"><span>Receipt</span><span>${esc(d.receiptNo)}</span></div>
-  <div class="row"><span>Date</span><span>${esc(d.dateTime)}</span></div>
-  ${d.cashier ? `<div class="row"><span>Cashier</span><span>${esc(d.cashier)}</span></div>` : ''}
-  ${d.customer ? `<div class="row"><span>Customer</span><span>${esc(d.customer)}</span></div>` : ''}
+  <div class="row"><span>Date</span><span>${esc(d.date)}</span></div>
+  <div class="row"><span>Time</span><span>${esc(d.time)}</span></div>
+  ${d.cashier ? `<div class="row"><span>Cashier</span><span>${esc(d.cashier)}</span></div>` : ""}
+  ${d.customer ? `<div class="row"><span>Customer</span><span>${esc(d.customer)}</span></div>` : ""}
   <hr />
   <table>
     <tbody>${rows}</tbody>
@@ -93,7 +101,7 @@ export function buildReceiptHtml(d: ReceiptData): string {
   ${taxLine}
   <div class="row total"><span>TOTAL</span><span>${money(d.total)}</span></div>
   <div class="row"><span>Paid (${esc(d.paymentMethod)})</span><span>${money(d.amountPaid)}</span></div>
-  ${d.paymentRef ? `<div class="row"><span>${esc(d.paymentMethod)} No.</span><span>${esc(d.paymentRef)}</span></div>` : ''}
+  ${d.paymentRef ? `<div class="row"><span>${esc(d.paymentMethod)} No.</span><span>${esc(d.paymentRef)}</span></div>` : ""}
   <div class="row"><span>Change</span><span>${money(d.change)}</span></div>
   <hr />
   <div class="foot">Thank you for your business!</div>

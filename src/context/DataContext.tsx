@@ -39,6 +39,17 @@ export type Collection<T extends { id: string }> = {
     remove: (id: string) => void;
 };
 
+// Decode a JSON-encoded app setting, returning `fallback` when it is missing or
+// malformed (so a corrupt value can never crash startup).
+function parseJsonSetting<T>(raw: string | undefined, fallback: T): T {
+    if (!raw) return fallback;
+    try {
+        return JSON.parse(raw) as T;
+    } catch {
+        return fallback;
+    }
+}
+
 function useCollection<T extends { id: string }>(
     prefix: string,
     initial: T[],
@@ -273,6 +284,13 @@ export function DataProvider({ children }: { children: React.ReactNode }) {
                 const code: CurrencyCode = settings.currency_code === "ZiG" ? "ZiG" : "USD";
                 const rate = Number(settings.exchange_rate) > 0 ? Number(settings.exchange_rate) : 1;
                 setCurrencyConfig(code, rate);
+                // Restore persisted company/tax/printer, falling back to the seed
+                // defaults when nothing has been saved yet or a value is corrupt.
+                const savedCompany = parseJsonSetting<Company>(settings.company_profile, seed.company);
+                const savedTax = Number.isFinite(Number(settings.tax_value))
+                    ? Number(settings.tax_value)
+                    : seed.tax.value;
+                const savedPrinter = parseJsonSetting<Printer>(settings.printer_profile, seed.printer);
                 if (mounted) {
                     setCats(c);
                     setProds(p);
@@ -285,6 +303,9 @@ export function DataProvider({ children }: { children: React.ReactNode }) {
                     setSoldQty(sold);
                     setCurrencyCode(code);
                     setExchangeRate(rate);
+                    setCompany(savedCompany);
+                    setTax(savedTax);
+                    setPrinter(savedPrinter);
                 }
             } catch (e) {
                 console.warn(
@@ -469,6 +490,25 @@ export function DataProvider({ children }: { children: React.ReactNode }) {
     const [tax, setTax] = useState<number>(seed.tax.value);
     const [printer, setPrinter] = useState<Printer>(seed.printer);
 
+    // Company/tax/printer are device-level settings stored as key/value in the
+    // shared meta store (see db.setAppSetting), so they survive app restarts and
+    // in-place updates. Each setter writes through to the DB after updating state.
+    const persistCompany = (next: Company) => {
+        setCompany(next);
+        if (backend.current === "sqlite")
+            db.setAppSetting("company_profile", JSON.stringify(next)).catch(console.error);
+    };
+    const persistTax = (next: number) => {
+        setTax(next);
+        if (backend.current === "sqlite")
+            db.setAppSetting("tax_value", String(next)).catch(console.error);
+    };
+    const persistPrinter = (next: Printer) => {
+        setPrinter(next);
+        if (backend.current === "sqlite")
+            db.setAppSetting("printer_profile", JSON.stringify(next)).catch(console.error);
+    };
+
     // Opening stock + received via GRVs - sold via sales.
     const availableStock = (product: Product) =>
         product.stock + (stockLevels[product.id]?.received ?? 0) - (soldQty[product.id] ?? 0);
@@ -521,11 +561,11 @@ export function DataProvider({ children }: { children: React.ReactNode }) {
             exchangeRate,
             setCurrency,
             company,
-            setCompany,
+            setCompany: persistCompany,
             tax,
-            setTax,
+            setTax: persistTax,
             printer,
-            setPrinter,
+            setPrinter: persistPrinter,
         }),
         [
             cats,

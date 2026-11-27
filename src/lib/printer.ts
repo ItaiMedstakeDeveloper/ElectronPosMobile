@@ -31,19 +31,28 @@ export function isBluetoothPrintingAvailable(): boolean {
   return !!BT && typeof BT.BluetoothManager?.scanDevices === 'function';
 }
 
+// Android splits Bluetooth permissions by OS version:
+//   • Android 12+ (API 31+): BLUETOOTH_SCAN + BLUETOOTH_CONNECT are the runtime
+//     permissions. Location is NOT needed to scan.
+//   • Android 11 and below: those constants don't exist, and scanning for
+//     devices requires ACCESS_FINE_LOCATION (plus Location/GPS switched on).
+// Older POS tablets (e.g. Kitop) run the pre-12 model, so we must request the
+// right permission for the device and only treat an explicit GRANTED as success
+// — a plain Deny must stop us, otherwise the native scan fails with no clue why.
 async function requestAndroidPermissions(): Promise<boolean> {
   if (Platform.OS !== 'android') return true;
+  const api = typeof Platform.Version === 'number' ? Platform.Version : parseInt(String(Platform.Version), 10);
   try {
-    const wanted = [
-      PermissionsAndroid.PERMISSIONS.BLUETOOTH_SCAN,
-      PermissionsAndroid.PERMISSIONS.BLUETOOTH_CONNECT,
-      PermissionsAndroid.PERMISSIONS.ACCESS_FINE_LOCATION,
-    ].filter(Boolean) as string[];
+    const wanted = (
+      api >= 31
+        ? [PermissionsAndroid.PERMISSIONS.BLUETOOTH_SCAN, PermissionsAndroid.PERMISSIONS.BLUETOOTH_CONNECT]
+        : [PermissionsAndroid.PERMISSIONS.ACCESS_FINE_LOCATION]
+    ).filter(Boolean) as string[];
     if (wanted.length === 0) return true;
-    const res = await PermissionsAndroid.requestMultiple(wanted as any);
-    return Object.values(res).every((v) => v !== PermissionsAndroid.RESULTS.NEVER_ASK_AGAIN);
+    const res = (await PermissionsAndroid.requestMultiple(wanted as any)) as Record<string, string>;
+    return wanted.every((p) => res[p] === PermissionsAndroid.RESULTS.GRANTED);
   } catch {
-    return true; // older Android without runtime BT permissions
+    return true; // very old Android without runtime permissions at all
   }
 }
 
@@ -56,7 +65,21 @@ export async function ensureBluetoothReady(): Promise<boolean> {
   }
   const granted = await requestAndroidPermissions();
   if (!granted) {
-    notify('Bluetooth permission is required to find the printer.');
+    const api =
+      Platform.OS === 'android'
+        ? typeof Platform.Version === 'number'
+          ? Platform.Version
+          : parseInt(String(Platform.Version), 10)
+        : 0;
+    // On older tablets the required permission is Location (and Location/GPS must
+    // be on) — spell that out, since the prompt doesn't mention printing.
+    notify(
+      api > 0 && api < 31
+        ? 'To find the printer, allow Location for this app and switch Location on, then try again.'
+        : 'Bluetooth permission is required to find the printer. Enable it in Settings, then try again.'
+    );
+    // Land on this app's permission screen so the grant can be toggled directly.
+    await Linking.openSettings().catch(() => {});
     return false;
   }
   try {
@@ -117,7 +140,8 @@ async function printReceiptBluetooth(d: ReceiptData): Promise<void> {
   await P.printerAlign(P.ALIGN.LEFT);
   await P.printText(rule, {});
   await P.printText(twoCol('Receipt', d.receiptNo), {});
-  await P.printText(twoCol('Date', d.dateTime), {});
+  await P.printText(twoCol('Date', d.date), {});
+  await P.printText(twoCol('Time', d.time), {});
   if (d.cashier) await P.printText(twoCol('Cashier', d.cashier), {});
   if (d.customer) await P.printText(twoCol('Customer', d.customer), {});
   await P.printText(rule, {});

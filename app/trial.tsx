@@ -37,18 +37,24 @@ export default function TrialOffer() {
 
   return (
     <SafeAreaView style={s.safe} edges={["top", "bottom"]}>
-      <ScrollView contentContainerStyle={s.scroll} showsVerticalScrollIndicator={false}>
+      <ScrollView
+        contentContainerStyle={s.scroll}
+        showsVerticalScrollIndicator={false}
+      >
         <View style={s.card}>
           <View style={s.badge}>
             <Ionicons name="gift-outline" size={30} color={colors.accent} />
           </View>
 
-          <Text style={s.heading}>Get Full Access To The Platform For Free</Text>
+          <Text style={s.heading}>
+            Get Full Access To The Platform For Free
+          </Text>
 
           <Text style={s.body}>
-            You're eligible for a Free Familiarisation Period — full access to ring up sales,
-            track stock, print receipts, manage your team, and see exactly how your shop is
-            performing. Explore every feature and run your business with confidence.
+            You're eligible for a Free Familiarisation Period — full access to
+            ring up sales, track stock, print receipts, manage your team, and
+            see exactly how your shop is performing. Explore every feature and
+            run your business with confidence.
           </Text>
 
           <View style={s.counter}>

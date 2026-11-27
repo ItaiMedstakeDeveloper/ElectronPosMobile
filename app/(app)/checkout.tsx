@@ -77,7 +77,8 @@ export default function Checkout() {
       const receiptNo = 'INV-' + saleId;
       const receipt: ReceiptData = {
         receiptNo,
-        dateTime: new Date().toLocaleString(),
+        date: new Date().toLocaleDateString(),
+        time: new Date().toLocaleTimeString(),
         cashier: user?.name ?? null,
         company: {
           name: company.name,

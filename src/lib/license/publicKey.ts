@@ -4,4 +4,4 @@
 //
 // If you ever regenerate the keypair (scripts/license/generate-license.mjs
 // keygen), replace this value — every previously issued licence becomes invalid.
-export const LICENSE_PUBLIC_KEY_B64 = 'T7r3+mtzNgyGcnG6oR2ontSkAcWDDTDBBQ9WX9zN+mU=';
+export const LICENSE_PUBLIC_KEY_B64 = 'pHiHqv74ixevyUb1PMee51s6hJJXsRmMqsfL9a87CDE=';

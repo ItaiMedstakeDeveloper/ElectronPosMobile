@@ -31,6 +31,10 @@ export async function initNotifications(): Promise<void> {
             name: "Low stock alerts",
             importance: Notifications.AndroidImportance.DEFAULT,
         });
+        await Notifications.setNotificationChannelAsync("license", {
+            name: "Licence reminders",
+            importance: Notifications.AndroidImportance.DEFAULT,
+        });
     }
 
     try {
@@ -59,6 +63,29 @@ export async function notifyLowStock(
             content: {
                 title: "Low stock",
                 body: `${productName} is low — ${qty} left (alert at ${threshold}).`,
+            },
+            trigger: null, // deliver now
+        });
+    } catch {
+        /* notification failed — non-fatal */
+    }
+}
+
+// Post an immediate licence-expiry reminder. No-ops on web or if permission was
+// denied. The caller decides WHEN to fire (e.g. once a day in the final days).
+export async function notifyLicenseExpiring(daysLeft: number): Promise<void> {
+    if (Platform.OS === "web" || !permissionGranted) return;
+    const when =
+        daysLeft <= 0
+            ? "today"
+            : daysLeft === 1
+              ? "tomorrow"
+              : `in ${daysLeft} days`;
+    try {
+        await Notifications.scheduleNotificationAsync({
+            content: {
+                title: "Licence expiring",
+                body: `Your licence expires ${when}. Renew it to avoid interruption.`,
             },
             trigger: null, // deliver now
         });

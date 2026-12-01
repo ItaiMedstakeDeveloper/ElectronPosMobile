@@ -211,7 +211,6 @@ export async function setMetaSetting(
 }
 
 // ---- Shops registry ----
-
 export async function listShops(): Promise<Shop[]> {
   const db = await openMeta();
   const rows = await db.getAllAsync<any>("SELECT * FROM shops ORDER BY id ASC");

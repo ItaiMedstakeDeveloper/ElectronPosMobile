@@ -3,6 +3,7 @@ import { AppState } from 'react-native';
 import * as db from '@/db/db';
 import { getDeviceId } from '@/lib/device';
 import { verifyLicense, type LicenseCheck } from '@/lib/license/verify';
+import { notifyLicenseExpiring } from '@/lib/notifications';
 
 // Enforces the offline monthly licence. On boot, on foreground resume, and
 // periodically while open it verifies the stored key and exposes the result;
@@ -27,6 +28,10 @@ const LicenseContext = createContext<LicenseState | null>(null);
 // Re-verify periodically so long-lived POS sessions lock promptly at expiry
 // and keep `license_lastseen` advancing without requiring an app restart.
 const RECHECK_INTERVAL_MS = 15 * 60 * 1000;
+
+// Start nudging the user to renew when the active licence has this many days (or
+// fewer) left. The reminder fires at most once per calendar day.
+const EXPIRY_WARN_DAYS = 3;
 
 function messageFor(check: LicenseCheck): string {
   switch (check.status) {
@@ -103,6 +108,22 @@ export function LicenseProvider({ children }: { children: React.ReactNode }) {
     }
   };
 
+  // When an active licence is within EXPIRY_WARN_DAYS of expiry, post one local
+  // reminder per calendar day. The day guard stops the frequent re-checks (boot,
+  // foreground resume, 15-min interval) from firing it repeatedly.
+  const maybeNotifyExpiring = async (daysLeft: number | null) => {
+    if (daysLeft == null || daysLeft < 0 || daysLeft > EXPIRY_WARN_DAYS) return;
+    const todayKey = new Date().toISOString().slice(0, 10);
+    try {
+      const settings = await db.getAppSettings();
+      if (settings['license_expiry_notified_on'] === todayKey) return;
+      await db.setAppSetting('license_expiry_notified_on', todayKey);
+    } catch {
+      return;
+    }
+    await notifyLicenseExpiring(daysLeft);
+  };
+
   const runRefresh = async () => {
     const id = await getDeviceId();
     if (!mountedRef.current) return;
@@ -124,7 +145,9 @@ export function LicenseProvider({ children }: { children: React.ReactNode }) {
     }
     const nowSec = await monotonicNowSec();
     if (!mountedRef.current) return;
-    applyCheck(verifyLicense(token, id, nowSec));
+    const check = verifyLicense(token, id, nowSec);
+    applyCheck(check);
+    if (check.status === 'active') void maybeNotifyExpiring(check.daysLeft);
   };
 
   const refresh = () => {

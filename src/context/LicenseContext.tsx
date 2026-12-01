@@ -1,10 +1,12 @@
-import React, { createContext, useContext, useEffect, useMemo, useState } from 'react';
+import React, { createContext, useContext, useEffect, useMemo, useRef, useState } from 'react';
+import { AppState } from 'react-native';
 import * as db from '@/db/db';
 import { getDeviceId } from '@/lib/device';
 import { verifyLicense, type LicenseCheck } from '@/lib/license/verify';
 
-// Enforces the offline monthly licence. On boot it verifies the stored key and
-// exposes the result; the app chrome gates access on `status === 'active'`.
+// Enforces the offline monthly licence. On boot, on foreground resume, and
+// periodically while open it verifies the stored key and exposes the result;
+// the app chrome gates access on `status === 'active'`.
 
 type Status = 'loading' | 'active' | 'expired' | 'wrong-device' | 'invalid' | 'none';
 
@@ -25,6 +27,9 @@ const LicenseContext = createContext<LicenseState | null>(null);
 // Allow up to a day of backwards clock drift (timezone/NTP jitter) before we
 // treat a rolled-back clock as tampering.
 const CLOCK_SKEW_SEC = 86400;
+// Re-verify periodically so long-lived POS sessions lock promptly at expiry
+// and keep `license_lastseen` advancing without requiring an app restart.
+const RECHECK_INTERVAL_MS = 15 * 60 * 1000;
 
 function messageFor(check: LicenseCheck): string {
   switch (check.status) {
@@ -43,6 +48,8 @@ export function LicenseProvider({ children }: { children: React.ReactNode }) {
   const [expiresAt, setExpiresAt] = useState<Date | null>(null);
   const [daysLeft, setDaysLeft] = useState<number | null>(null);
   const [customer, setCustomer] = useState<string | null>(null);
+  const mountedRef = useRef(true);
+  const inFlightRef = useRef<Promise<void> | null>(null);
 
   // Read the clock, but never let it appear to run backwards past the recorded
   // high-water mark (defeats setting the phone date back to dodge expiry).
@@ -93,8 +100,9 @@ export function LicenseProvider({ children }: { children: React.ReactNode }) {
     }
   };
 
-  const refresh = async () => {
+  const runRefresh = async () => {
     const id = await getDeviceId();
+    if (!mountedRef.current) return;
     setDeviceId(id);
     let token = '';
     try {
@@ -103,6 +111,7 @@ export function LicenseProvider({ children }: { children: React.ReactNode }) {
     } catch {
       /* ignore */
     }
+    if (!mountedRef.current) return;
     if (!token) {
       setStatus('none');
       setExpiresAt(null);
@@ -111,11 +120,42 @@ export function LicenseProvider({ children }: { children: React.ReactNode }) {
       return;
     }
     const nowSec = await monotonicNowSec();
+    if (!mountedRef.current) return;
     applyCheck(verifyLicense(token, id, nowSec));
   };
 
+  const refresh = () => {
+    if (inFlightRef.current) return inFlightRef.current;
+    const p = runRefresh().finally(() => {
+      if (inFlightRef.current === p) inFlightRef.current = null;
+    });
+    inFlightRef.current = p;
+    return p;
+  };
+
   useEffect(() => {
-    refresh().catch(() => setStatus('none'));
+    mountedRef.current = true;
+    refresh().catch(() => {
+      if (mountedRef.current) setStatus('none');
+    });
+
+    const sub = AppState.addEventListener('change', (nextState) => {
+      if (nextState === 'active') {
+        refresh().catch(() => {});
+      }
+    });
+
+    const interval = setInterval(() => {
+      if (AppState.currentState !== 'background') {
+        refresh().catch(() => {});
+      }
+    }, RECHECK_INTERVAL_MS);
+
+    return () => {
+      mountedRef.current = false;
+      sub.remove();
+      clearInterval(interval);
+    };
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
 

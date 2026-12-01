@@ -6,37 +6,29 @@ import {
   Card,
   Button,
   FormModal,
-  TextField,
-  Select,
 } from "@/components/ui";
+import {
+  SupplierFields,
+  emptySupplier,
+  type SupplierForm,
+} from "@/components/SupplierFields";
 import { colors, spacing } from "@/theme";
 import { useData } from "@/context/DataContext";
-import { confirmAction } from "@/lib/confirm";
+import { confirmAction, notify } from "@/lib/confirm";
 import type { Supplier } from "@/data/mockData";
-
-const empty: Omit<Supplier, "id"> = {
-  name: "",
-  tin: "",
-  vat: "",
-  address: "",
-  type: "NA",
-  phone: "",
-  contactPerson: "",
-  contactPhone: "",
-};
 
 export default function Suppliers() {
   const { suppliers } = useData();
   const [modal, setModal] = useState(false);
   const [editId, setEditId] = useState<string | null>(null);
-  const [form, setForm] = useState<Omit<Supplier, "id">>(empty);
+  const [form, setForm] = useState<SupplierForm>(emptySupplier);
 
-  const set = (k: keyof typeof form, v: string) =>
+  const set = <K extends keyof SupplierForm>(k: K, v: SupplierForm[K]) =>
     setForm((f) => ({ ...f, [k]: v }));
 
   const openAdd = () => {
     setEditId(null);
-    setForm(empty);
+    setForm(emptySupplier);
     setModal(true);
   };
   const openEdit = (sup: Supplier) => {
@@ -46,7 +38,7 @@ export default function Suppliers() {
     setModal(true);
   };
   const save = () => {
-    if (!form.name.trim()) return;
+    if (!form.name.trim()) return notify("Please enter a supplier name.");
     if (editId) suppliers.update(editId, form);
     else suppliers.add(form);
     setModal(false);
@@ -102,55 +94,7 @@ export default function Suppliers() {
         onClose={() => setModal(false)}
         onSubmit={save}
       >
-        <TextField
-          label="Supplier Name"
-          value={form.name}
-          onChangeText={(v) => set("name", v)}
-        />
-        <TextField
-          label="TIN Number"
-          value={form.tin}
-          onChangeText={(v) => set("tin", v)}
-          keyboardType="number-pad"
-        />
-        <TextField
-          label="VAT Number"
-          value={form.vat}
-          onChangeText={(v) => set("vat", v)}
-          keyboardType="number-pad"
-        />
-        <TextField
-          label="Address"
-          value={form.address}
-          onChangeText={(v) => set("address", v)}
-        />
-        <Select
-          label="Supplier Type"
-          value={form.type}
-          onChange={(v) => set("type", v)}
-          options={[
-            { label: "NA", value: "NA" },
-            { label: "Cash", value: "Cash" },
-            { label: "Credit", value: "Credit" },
-          ]}
-        />
-        <TextField
-          label="Phone Number"
-          value={form.phone}
-          onChangeText={(v) => set("phone", v)}
-          keyboardType="phone-pad"
-        />
-        <TextField
-          label="Contact Person"
-          value={form.contactPerson}
-          onChangeText={(v) => set("contactPerson", v)}
-        />
-        <TextField
-          label="Contact Person Number"
-          value={form.contactPhone}
-          onChangeText={(v) => set("contactPhone", v)}
-          keyboardType="phone-pad"
-        />
+        <SupplierFields form={form} set={set} />
       </FormModal>
     </Screen>
   );

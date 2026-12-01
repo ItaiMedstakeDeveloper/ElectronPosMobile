@@ -1,4 +1,4 @@
-import React, { useState } from 'react';
+import React, { createContext, useCallback, useContext, useEffect, useRef, useState } from 'react';
 import {
   View,
   Text,
@@ -7,13 +7,107 @@ import {
   Pressable,
   TextInput,
   Modal,
+  KeyboardAvoidingView,
+  Keyboard,
+  Platform,
   ViewStyle,
   TextInputProps,
+  NativeSyntheticEvent,
+  NativeScrollEvent,
 } from 'react-native';
+import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { Ionicons } from '@expo/vector-icons';
 import { colors, radius, spacing, shadow } from '@/theme';
 
 type IoniconName = React.ComponentProps<typeof Ionicons>['name'];
+
+type FormScrollCtx = {
+  ensureVisible: (el: View | null) => void;
+  clearFocused: (el: View | null) => void;
+};
+
+const FormScrollContext = createContext<FormScrollCtx | null>(null);
+
+export function useFormScroll() {
+  return useContext(FormScrollContext);
+}
+
+/**
+ * Tracks scroll offset and scrolls a focused field into the visible viewport
+ * both on focus and after the soft keyboard finishes opening.
+ */
+export function useScrollKeeper() {
+  const scrollRef = useRef<ScrollView>(null);
+  const scrollY = useRef(0);
+  const focusedEl = useRef<View | null>(null);
+
+  const scrollToEl = useCallback((el: View | null) => {
+    const sv = scrollRef.current;
+    if (!el || !sv || typeof sv.measureInWindow !== 'function') return;
+    sv.measureInWindow((_sx, sy, _sw, sh) => {
+      if (!Number.isFinite(sh) || sh <= 0) return;
+      el.measureInWindow((_fx, fy, _fw, fh) => {
+        if (!Number.isFinite(fy) || !Number.isFinite(fh)) return;
+        const margin = 20;
+        if (fy + fh > sy + sh - margin) {
+          const delta = fy + fh - (sy + sh) + margin;
+          sv.scrollTo({ y: Math.max(0, scrollY.current + delta), animated: true });
+        } else if (fy < sy + 12) {
+          const delta = sy - fy + 12;
+          sv.scrollTo({ y: Math.max(0, scrollY.current - delta), animated: true });
+        }
+      });
+    });
+  }, []);
+
+  const ensureVisible = useCallback(
+    (el: View | null) => {
+      focusedEl.current = el;
+      setTimeout(() => scrollToEl(el), 120);
+    },
+    [scrollToEl],
+  );
+
+  const clearFocused = useCallback((el: View | null) => {
+    if (focusedEl.current === el) focusedEl.current = null;
+  }, []);
+
+  useEffect(() => {
+    const sub = Keyboard.addListener('keyboardDidShow', () => {
+      if (focusedEl.current) setTimeout(() => scrollToEl(focusedEl.current), 60);
+    });
+    return () => sub.remove();
+  }, [scrollToEl]);
+
+  const onScroll = useCallback((e: NativeSyntheticEvent<NativeScrollEvent>) => {
+    scrollY.current = e.nativeEvent.contentOffset.y;
+  }, []);
+
+  return { scrollRef, onScroll, ensureVisible, clearFocused };
+}
+
+export function FormScrollView({
+  children,
+  ...props
+}: React.ComponentProps<typeof ScrollView>) {
+  const { scrollRef, onScroll, ensureVisible, clearFocused } = useScrollKeeper();
+  return (
+    <FormScrollContext.Provider value={{ ensureVisible, clearFocused }}>
+      <ScrollView
+        ref={scrollRef}
+        keyboardShouldPersistTaps="handled"
+        {...props}
+        onScroll={(e) => {
+          onScroll(e);
+          props.onScroll?.(e);
+        }}
+        scrollEventThrottle={16}
+      >
+        {children}
+      </ScrollView>
+    </FormScrollContext.Provider>
+  );
+}
 
 export function Screen({ title, subtitle, children, action }: {
   title: string;
@@ -21,17 +115,35 @@ export function Screen({ title, subtitle, children, action }: {
   children: React.ReactNode;
   action?: React.ReactNode;
 }) {
+  const insets = useSafeAreaInsets();
+  const { scrollRef, onScroll, ensureVisible, clearFocused } = useScrollKeeper();
   return (
-    <ScrollView style={s.screen} contentContainerStyle={s.screenContent}>
-      <View style={s.header}>
-        <View style={{ flex: 1 }}>
-          <Text style={s.title}>{title}</Text>
-          {subtitle ? <Text style={s.subtitle}>{subtitle}</Text> : null}
-        </View>
-        {action}
-      </View>
-      {children}
-    </ScrollView>
+    <KeyboardAvoidingView
+      style={s.flex}
+      behavior="padding"
+      enabled={Platform.OS !== 'web'}
+      keyboardVerticalOffset={insets.top}
+    >
+      <FormScrollContext.Provider value={{ ensureVisible, clearFocused }}>
+        <ScrollView
+          ref={scrollRef}
+          style={s.screen}
+          contentContainerStyle={s.screenContent}
+          keyboardShouldPersistTaps="handled"
+          onScroll={onScroll}
+          scrollEventThrottle={16}
+        >
+          <View style={s.header}>
+            <View style={{ flex: 1 }}>
+              <Text style={s.title}>{title}</Text>
+              {subtitle ? <Text style={s.subtitle}>{subtitle}</Text> : null}
+            </View>
+            {action}
+          </View>
+          {children}
+        </ScrollView>
+      </FormScrollContext.Provider>
+    </KeyboardAvoidingView>
   );
 }
 
@@ -126,16 +238,28 @@ export function TextField({
   label,
   icon,
   containerStyle,
+  onFocus,
+  onBlur,
   ...inputProps
 }: TextInputProps & { label?: string; icon?: IoniconName; containerStyle?: ViewStyle }) {
+  const containerRef = useRef<View>(null);
+  const formScroll = useFormScroll();
   return (
-    <View style={containerStyle}>
+    <View ref={containerRef} style={containerStyle}>
       {label ? <Text style={s.fieldLabel}>{label}</Text> : null}
       <View style={s.fieldWrap}>
         {icon ? <Ionicons name={icon} size={18} color={colors.textMuted} /> : null}
         <TextInput
           placeholderTextColor={colors.textMuted}
           {...inputProps}
+          onFocus={(e) => {
+            formScroll?.ensureVisible(containerRef.current);
+            onFocus?.(e);
+          }}
+          onBlur={(e) => {
+            formScroll?.clearFocused(containerRef.current);
+            onBlur?.(e);
+          }}
           style={[s.fieldInput, inputProps.style]}
         />
       </View>
@@ -219,9 +343,14 @@ export function FormModal({
   submitLabel?: string;
   children: React.ReactNode;
 }) {
+  const { scrollRef, onScroll, ensureVisible, clearFocused } = useScrollKeeper();
   return (
     <Modal visible={visible} transparent animationType="slide" onRequestClose={onClose}>
-      <View style={s.modalBackdrop}>
+      <KeyboardAvoidingView
+        style={s.modalBackdrop}
+        behavior="padding"
+        enabled={Platform.OS !== 'web'}
+      >
         <View style={s.formSheet}>
           <View style={s.formHeader}>
             <Text style={s.formTitle}>{title}</Text>
@@ -229,24 +358,30 @@ export function FormModal({
               <Ionicons name="close" size={22} color={colors.textMuted} />
             </Pressable>
           </View>
-          <ScrollView
-            contentContainerStyle={s.formBody}
-            keyboardShouldPersistTaps="handled"
-            showsVerticalScrollIndicator={false}
-          >
-            {children}
-          </ScrollView>
+          <FormScrollContext.Provider value={{ ensureVisible, clearFocused }}>
+            <ScrollView
+              ref={scrollRef}
+              contentContainerStyle={s.formBody}
+              keyboardShouldPersistTaps="handled"
+              showsVerticalScrollIndicator={false}
+              onScroll={onScroll}
+              scrollEventThrottle={16}
+            >
+              {children}
+            </ScrollView>
+          </FormScrollContext.Provider>
           <View style={s.formFooter}>
             <Button title="Cancel" variant="outline" onPress={onClose} style={{ flex: 1 }} />
             <Button title={submitLabel} onPress={onSubmit} style={{ flex: 1 }} />
           </View>
         </View>
-      </View>
+      </KeyboardAvoidingView>
     </Modal>
   );
 }
 
 const s = StyleSheet.create({
+  flex: { flex: 1 },
   screen: { flex: 1, backgroundColor: colors.bg },
   screenContent: { padding: spacing.lg, gap: spacing.md, maxWidth: 1100, width: '100%', alignSelf: 'center' },
   header: { flexDirection: 'row', alignItems: 'flex-start', gap: spacing.md, marginBottom: spacing.sm },
@@ -353,6 +488,7 @@ const s = StyleSheet.create({
     maxWidth: 520,
     width: '100%',
     alignSelf: 'center',
+    flexShrink: 1,
     overflow: 'hidden',
   },
   formHeader: {

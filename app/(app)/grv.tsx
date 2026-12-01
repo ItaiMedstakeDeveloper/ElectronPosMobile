@@ -1,5 +1,6 @@
-import React, { useState } from "react";
-import { View, Text, StyleSheet } from "react-native";
+import React, { useEffect, useState } from "react";
+import { View, Text, StyleSheet, Pressable } from "react-native";
+import { Ionicons } from "@expo/vector-icons";
 import {
   Screen,
   Card,
@@ -9,7 +10,12 @@ import {
   TextField,
   Select,
 } from "@/components/ui";
-import { colors, spacing, currency } from "@/theme";
+import {
+  SupplierFields,
+  emptySupplier,
+  type SupplierForm,
+} from "@/components/SupplierFields";
+import { colors, spacing, radius, currency } from "@/theme";
 import { useData } from "@/context/DataContext";
 import { notify } from "@/lib/confirm";
 import { LineItemsEditor, lineItemsTotal } from "@/components/LineItemsEditor";
@@ -27,14 +33,61 @@ export default function GRV() {
     useState<GRVType["paymentMethod"]>("Credit");
   const [items, setItems] = useState<LineItem[]>([]);
 
+  // Inline "add supplier" inside the Create GRV form.
+  const [addingSupplier, setAddingSupplier] = useState(false);
+  const [supplierForm, setSupplierForm] = useState<SupplierForm>(emptySupplier);
+  const [pendingSupplier, setPendingSupplier] = useState<string | null>(null);
+
+  const setSupplierField = <K extends keyof SupplierForm>(
+    k: K,
+    v: SupplierForm[K],
+  ) => setSupplierForm((f) => ({ ...f, [k]: v }));
+
   const supplierName = (id: string) =>
     suppliers.items.find((sp) => sp.id === id)?.name ?? "Unknown";
+
+  const resetSupplierUi = () => {
+    setAddingSupplier(false);
+    setSupplierForm(emptySupplier);
+    setPendingSupplier(null);
+  };
+
+  // Auto-select the newly created supplier once DataContext finishes reloading.
+  useEffect(() => {
+    if (!pendingSupplier) return;
+    const match = suppliers.items.find(
+      (sp) => sp.name.trim().toLowerCase() === pendingSupplier.toLowerCase(),
+    );
+    if (match) {
+      setSupplierId(match.id);
+      setPendingSupplier(null);
+    }
+  }, [suppliers.items, pendingSupplier]);
+
+  const submitNewSupplier = () => {
+    const name = supplierForm.name.trim();
+    if (!name) return notify("Please enter a supplier name.");
+    const existing = suppliers.items.find(
+      (sp) => sp.name.trim().toLowerCase() === name.toLowerCase(),
+    );
+    if (existing) {
+      setSupplierId(existing.id);
+      setAddingSupplier(false);
+      setSupplierForm(emptySupplier);
+      return;
+    }
+    suppliers.add({ ...supplierForm, name });
+    setPendingSupplier(name);
+    setSupplierForm(emptySupplier);
+    setAddingSupplier(false);
+  };
 
   const openAdd = () => {
     setSupplierId(suppliers.items[0]?.id);
     setDate(today());
     setPaymentMethod("Credit");
     setItems([]);
+    resetSupplierUi();
     setModal(true);
   };
   const save = () => {
@@ -104,16 +157,56 @@ export default function GRV() {
         onClose={() => setModal(false)}
         onSubmit={save}
       >
-        <Select
-          label="Supplier"
-          value={supplierId}
-          onChange={setSupplierId}
-          placeholder="Choose supplier…"
-          options={suppliers.items.map((sp) => ({
-            label: sp.name,
-            value: sp.id,
-          }))}
-        />
+        <View>
+          <Select
+            label="Supplier"
+            value={supplierId}
+            onChange={setSupplierId}
+            placeholder="Choose supplier…"
+            options={suppliers.items.map((sp) => ({
+              label: sp.name,
+              value: sp.id,
+            }))}
+          />
+          {addingSupplier ? (
+            <View style={s.newSupplierBox}>
+              <Text style={s.newSupplierTitle}>New Supplier</Text>
+              <SupplierFields
+                form={supplierForm}
+                set={setSupplierField}
+                compact
+              />
+              <View style={s.newSupplierActions}>
+                <Button
+                  title="Cancel"
+                  variant="outline"
+                  onPress={() => {
+                    setAddingSupplier(false);
+                    setSupplierForm(emptySupplier);
+                  }}
+                  style={{ flex: 1 }}
+                />
+                <Button
+                  title="Add Supplier"
+                  onPress={submitNewSupplier}
+                  style={{ flex: 1 }}
+                />
+              </View>
+            </View>
+          ) : (
+            <Pressable
+              style={s.addSupplierLink}
+              onPress={() => setAddingSupplier(true)}
+            >
+              <Ionicons
+                name="add-circle-outline"
+                size={16}
+                color={colors.primary}
+              />
+              <Text style={s.addSupplierText}>Add new supplier</Text>
+            </Pressable>
+          )}
+        </View>
         <TextField
           label="GRV Date"
           value={date}
@@ -172,4 +265,31 @@ const s = StyleSheet.create({
   },
   grandLabel: { fontSize: 16, fontWeight: "700", color: colors.text },
   grandValue: { fontSize: 18, fontWeight: "800", color: colors.text },
+  addSupplierLink: {
+    flexDirection: "row",
+    alignItems: "center",
+    gap: 5,
+    marginTop: spacing.sm,
+    alignSelf: "flex-start",
+  },
+  addSupplierText: { color: colors.primary, fontWeight: "700", fontSize: 13 },
+  newSupplierBox: {
+    marginTop: spacing.sm,
+    padding: spacing.md,
+    borderRadius: radius.md,
+    borderWidth: 1,
+    borderColor: colors.border,
+    backgroundColor: colors.bg,
+    gap: spacing.sm,
+  },
+  newSupplierTitle: {
+    fontSize: 14,
+    fontWeight: "700",
+    color: colors.text,
+  },
+  newSupplierActions: {
+    flexDirection: "row",
+    gap: spacing.sm,
+    marginTop: spacing.xs,
+  },
 });

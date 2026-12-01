@@ -4,14 +4,13 @@ import {
   Text,
   StyleSheet,
   Pressable,
-  ScrollView,
   KeyboardAvoidingView,
   Platform,
 } from 'react-native';
 import { Ionicons } from '@expo/vector-icons';
 import { SafeAreaView } from 'react-native-safe-area-context';
 import { useRouter, Link, Redirect } from 'expo-router';
-import { Button, TextField } from '@/components/ui';
+import { Button, FormScrollView, TextField } from '@/components/ui';
 import { colors, spacing, radius } from '@/theme';
 import { useAuth } from '@/context/AuthContext';
 import { homeFor } from '@/navigation';
@@ -69,9 +68,8 @@ export default function SignIn() {
         // works regardless of edge-to-edge.
         behavior={Platform.OS === 'ios' ? 'padding' : 'height'}
       >
-        <ScrollView
+        <FormScrollView
           contentContainerStyle={s.scroll}
-          keyboardShouldPersistTaps="handled"
           showsVerticalScrollIndicator={false}
         >
           <View style={s.card}>
@@ -180,7 +178,7 @@ export default function SignIn() {
               </View>
             )}
           </View>
-        </ScrollView>
+        </FormScrollView>
       </KeyboardAvoidingView>
     </SafeAreaView>
   );

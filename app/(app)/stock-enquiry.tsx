@@ -25,7 +25,7 @@ export default function StockEnquiry() {
           value={productId}
           onChange={setProductId}
           placeholder="Choose a product…"
-          options={products.items.map((p) => ({ label: `${p.name} (${p.sku})`, value: p.id }))}
+          options={products.items.map((p) => ({ label: p.sku ? `${p.name} (${p.sku})` : p.name, value: p.id }))}
         />
       </Card>
 
@@ -34,7 +34,7 @@ export default function StockEnquiry() {
           <View style={s.head}>
             <View style={{ flex: 1 }}>
               <Text style={s.name}>{selected.name}</Text>
-              <Text style={s.meta}>{selected.sku}</Text>
+              {selected.sku ? <Text style={s.meta}>{selected.sku}</Text> : null}
             </View>
             <Badge text={stockStatus(selectedQty).label} tone={stockStatus(selectedQty).tone} />
           </View>
@@ -59,7 +59,7 @@ export default function StockEnquiry() {
             <View key={p.id} style={[s.row, idx < products.items.length - 1 && s.divider]}>
               <View style={{ flex: 1 }}>
                 <Text style={s.rowName}>{p.name}</Text>
-                <Text style={s.meta}>{p.sku}</Text>
+                {p.sku ? <Text style={s.meta}>{p.sku}</Text> : null}
               </View>
               <Text style={s.qty}>{qty}</Text>
               <Badge text={st.label} tone={st.tone} />

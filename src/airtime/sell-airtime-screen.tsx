@@ -27,7 +27,9 @@ import { router } from "expo-router";
 import { useCallback, useState } from "react";
 import {
   Alert,
+  KeyboardAvoidingView,
   Modal,
+  Platform,
   SafeAreaView,
   ScrollView,
   StyleSheet,
@@ -571,75 +573,85 @@ export default function SellAirtimeScreen() {
         animationType="slide"
         onRequestClose={() => setAddVisible(false)}
       >
-        <View style={styles.modalOverlay}>
+        <KeyboardAvoidingView
+          style={styles.modalOverlay}
+          behavior="padding"
+          enabled={Platform.OS !== "web"}
+        >
           <View style={styles.modalCard}>
-            <View style={styles.modalHeader}>
-              <Text style={styles.modalTitle}>Add {meta.label} Stock</Text>
-              <TouchableOpacity onPress={() => setAddVisible(false)}>
-                <Ionicons name="close" size={24} color={Palette.textMuted} />
-              </TouchableOpacity>
-            </View>
-
-            <Text style={styles.fieldLabel}>Denomination</Text>
-            <View style={styles.denomGrid}>
-              {DENOMINATIONS.map((d) => {
-                const active = addDenom === d;
-                return (
-                  <TouchableOpacity
-                    key={d}
-                    style={[
-                      styles.denomOption,
-                      active && { backgroundColor: meta.color, borderColor: meta.color },
-                    ]}
-                    activeOpacity={0.85}
-                    onPress={() => setAddDenom(d)}
-                  >
-                    <Text
-                      style={[
-                        styles.denomOptionText,
-                        { color: active ? Palette.background : Palette.text },
-                      ]}
-                    >
-                      {money(d)}
-                    </Text>
-                  </TouchableOpacity>
-                );
-              })}
-            </View>
-
-            <Text style={styles.fieldLabel}>Quantity</Text>
-            <TextInput
-              style={styles.input}
-              value={addQty}
-              onChangeText={setAddQty}
-              keyboardType="number-pad"
-              placeholder="e.g. 20"
-              placeholderTextColor={Palette.textMuted}
-            />
-
-            <Text style={styles.fieldLabel}>Buy price per card (optional)</Text>
-            <TextInput
-              style={styles.input}
-              value={addCost}
-              onChangeText={setAddCost}
-              keyboardType="decimal-pad"
-              placeholder={`e.g. ${money(addDenom * 0.9)}`}
-              placeholderTextColor={Palette.textMuted}
-            />
-            <Text style={styles.hint}>
-              {"Used to work out profit. Leave blank if you don't track cost."}
-            </Text>
-
-            <TouchableOpacity
-              style={[styles.primaryBtn, { backgroundColor: meta.color }]}
-              activeOpacity={0.85}
-              onPress={handleAdd}
+            <ScrollView
+              keyboardShouldPersistTaps="handled"
+              showsVerticalScrollIndicator={false}
+              contentContainerStyle={{ gap: 6 }}
             >
-              <Ionicons name="add-circle" size={20} color={Palette.background} />
-              <Text style={styles.primaryBtnText}>Add to Stock</Text>
-            </TouchableOpacity>
+              <View style={styles.modalHeader}>
+                <Text style={styles.modalTitle}>Add {meta.label} Stock</Text>
+                <TouchableOpacity onPress={() => setAddVisible(false)}>
+                  <Ionicons name="close" size={24} color={Palette.textMuted} />
+                </TouchableOpacity>
+              </View>
+
+              <Text style={styles.fieldLabel}>Denomination</Text>
+              <View style={styles.denomGrid}>
+                {DENOMINATIONS.map((d) => {
+                  const active = addDenom === d;
+                  return (
+                    <TouchableOpacity
+                      key={d}
+                      style={[
+                        styles.denomOption,
+                        active && { backgroundColor: meta.color, borderColor: meta.color },
+                      ]}
+                      activeOpacity={0.85}
+                      onPress={() => setAddDenom(d)}
+                    >
+                      <Text
+                        style={[
+                          styles.denomOptionText,
+                          { color: active ? Palette.background : Palette.text },
+                        ]}
+                      >
+                        {money(d)}
+                      </Text>
+                    </TouchableOpacity>
+                  );
+                })}
+              </View>
+
+              <Text style={styles.fieldLabel}>Quantity</Text>
+              <TextInput
+                style={styles.input}
+                value={addQty}
+                onChangeText={setAddQty}
+                keyboardType="number-pad"
+                placeholder="e.g. 20"
+                placeholderTextColor={Palette.textMuted}
+              />
+
+              <Text style={styles.fieldLabel}>Buy price per card (optional)</Text>
+              <TextInput
+                style={styles.input}
+                value={addCost}
+                onChangeText={setAddCost}
+                keyboardType="decimal-pad"
+                placeholder={`e.g. ${money(addDenom * 0.9)}`}
+                placeholderTextColor={Palette.textMuted}
+              />
+              <Text style={styles.hint}>
+                {"Used to work out profit. Leave blank if you don't track cost."}
+              </Text>
+
+              <TouchableOpacity
+                style={[styles.primaryBtn, { backgroundColor: meta.color }]}
+                activeOpacity={0.85}
+                onPress={handleAdd}
+              >
+                <Ionicons name="add-circle" size={20} color={Palette.background} />
+                <Text style={styles.primaryBtnText}>Add to Stock</Text>
+              </TouchableOpacity>
+            </ScrollView>
           </View>
-        </View>
+        </KeyboardAvoidingView>
       </Modal>
 
       {/* Sell modal */}
@@ -649,65 +661,75 @@ export default function SellAirtimeScreen() {
         animationType="slide"
         onRequestClose={() => setSellTarget(null)}
       >
-        <View style={styles.modalOverlay}>
+        <KeyboardAvoidingView
+          style={styles.modalOverlay}
+          behavior="padding"
+          enabled={Platform.OS !== "web"}
+        >
           <View style={styles.modalCard}>
-            <View style={styles.modalHeader}>
-              <Text style={styles.modalTitle}>
-                Sell {sellTarget ? money(sellTarget.denomination) : ""} {meta.label}
-              </Text>
-              <TouchableOpacity onPress={() => setSellTarget(null)}>
-                <Ionicons name="close" size={24} color={Palette.textMuted} />
-              </TouchableOpacity>
-            </View>
-
-            {sellTarget && (
-              <Text style={styles.modalSub}>
-                {sellTarget.quantity} in stock
-              </Text>
-            )}
-
-            <Text style={styles.fieldLabel}>Quantity to sell</Text>
-            <TextInput
-              style={styles.input}
-              value={sellQty}
-              onChangeText={setSellQty}
-              keyboardType="number-pad"
-              placeholder="1"
-              placeholderTextColor={Palette.textMuted}
-            />
-
-            <Text style={styles.fieldLabel}>Price per card</Text>
-            <TextInput
-              style={styles.input}
-              value={sellPrice}
-              onChangeText={setSellPrice}
-              keyboardType="decimal-pad"
-              placeholder={sellTarget ? money(sellTarget.denomination) : ""}
-              placeholderTextColor={Palette.textMuted}
-            />
-
-            {sellTarget && (
-              <View style={styles.totalPreview}>
-                <Text style={styles.totalPreviewLabel}>Total</Text>
-                <Text style={styles.totalPreviewValue}>
-                  {money(
-                    (parseInt(sellQty, 10) || 0) *
-                      (parseFloat(sellPrice) || 0),
-                  )}
-                </Text>
-              </View>
-            )}
-
-            <TouchableOpacity
-              style={[styles.primaryBtn, { backgroundColor: Palette.accent }]}
-              activeOpacity={0.85}
-              onPress={handleSell}
+            <ScrollView
+              keyboardShouldPersistTaps="handled"
+              showsVerticalScrollIndicator={false}
+              contentContainerStyle={{ gap: 6 }}
             >
-              <Ionicons name="cash" size={20} color={Palette.background} />
-              <Text style={styles.primaryBtnText}>Record Sale</Text>
-            </TouchableOpacity>
+              <View style={styles.modalHeader}>
+                <Text style={styles.modalTitle}>
+                  Sell {sellTarget ? money(sellTarget.denomination) : ""} {meta.label}
+                </Text>
+                <TouchableOpacity onPress={() => setSellTarget(null)}>
+                  <Ionicons name="close" size={24} color={Palette.textMuted} />
+                </TouchableOpacity>
+              </View>
+
+              {sellTarget && (
+                <Text style={styles.modalSub}>
+                  {sellTarget.quantity} in stock
+                </Text>
+              )}
+
+              <Text style={styles.fieldLabel}>Quantity to sell</Text>
+              <TextInput
+                style={styles.input}
+                value={sellQty}
+                onChangeText={setSellQty}
+                keyboardType="number-pad"
+                placeholder="1"
+                placeholderTextColor={Palette.textMuted}
+              />
+
+              <Text style={styles.fieldLabel}>Price per card</Text>
+              <TextInput
+                style={styles.input}
+                value={sellPrice}
+                onChangeText={setSellPrice}
+                keyboardType="decimal-pad"
+                placeholder={sellTarget ? money(sellTarget.denomination) : ""}
+                placeholderTextColor={Palette.textMuted}
+              />
+
+              {sellTarget && (
+                <View style={styles.totalPreview}>
+                  <Text style={styles.totalPreviewLabel}>Total</Text>
+                  <Text style={styles.totalPreviewValue}>
+                    {money(
+                      (parseInt(sellQty, 10) || 0) *
+                        (parseFloat(sellPrice) || 0),
+                    )}
+                  </Text>
+                </View>
+              )}
+
+              <TouchableOpacity
+                style={[styles.primaryBtn, { backgroundColor: Palette.accent }]}
+                activeOpacity={0.85}
+                onPress={handleSell}
+              >
+                <Ionicons name="cash" size={20} color={Palette.background} />
+                <Text style={styles.primaryBtnText}>Record Sale</Text>
+              </TouchableOpacity>
+            </ScrollView>
           </View>
-        </View>
+        </KeyboardAvoidingView>
       </Modal>
 
       <DatePickerModal
@@ -1287,11 +1309,11 @@ const styles = StyleSheet.create({
     backgroundColor: Palette.card,
     borderTopLeftRadius: 24,
     borderTopRightRadius: 24,
+    maxHeight: "90%",
     padding: 24,
     paddingBottom: 36,
     borderWidth: 1,
     borderColor: Palette.border,
-    gap: 6,
   },
   modalHeader: {
     flexDirection: "row",

@@ -166,8 +166,8 @@ export default function Products() {
     setModal(true);
   };
   const save = () => {
-    // Validation mirrors the web app's product rules: name + barcode required,
-    // barcode unique, and cost / selling price must be valid non-negative numbers.
+    // Validation: name, category, and non-negative cost/selling price are required.
+    // Barcode / SKU is optional, and must be unique only when provided.
     const name = form.name.trim();
     const sku = form.sku.trim();
     if (!name) return notify('Please enter a product name.');
@@ -178,11 +178,12 @@ export default function Products() {
           : 'Please select a category for this product.'
       );
     }
-    if (!sku) return notify('Please enter a barcode / SKU.');
-    const skuTaken = products.items.some(
-      (p) => p.id !== editId && p.sku.trim().toLowerCase() === sku.toLowerCase()
-    );
-    if (skuTaken) return notify(`The barcode "${sku}" is already used by another product.`);
+    if (sku) {
+      const skuTaken = products.items.some(
+        (p) => p.id !== editId && p.sku.trim().toLowerCase() === sku.toLowerCase()
+      );
+      if (skuTaken) return notify(`The barcode "${sku}" is already used by another product.`);
+    }
 
     const cost = Number(form.cost);
     if (form.cost.trim() === '' || Number.isNaN(cost) || cost < 0) {
@@ -258,7 +259,7 @@ export default function Products() {
                 <Pressable style={{ flex: 1 }} onPress={() => addToCart(p)}>
                   <Text style={s.prodName}>{p.name}</Text>
                   <Text style={s.prodSku}>
-                    {p.sku} · {catName(p.categoryId)}
+                    {p.sku ? `${p.sku} · ${catName(p.categoryId)}` : catName(p.categoryId)}
                   </Text>
                 </Pressable>
                 <Pressable style={s.iconBtn} onPress={() => openEdit(p)}>
@@ -312,10 +313,10 @@ export default function Products() {
         <TextField label="Product Name" value={form.name} onChangeText={(v) => set('name', v)} />
 
         <TextField
-          label="Barcode / SKU"
+          label="Barcode / SKU (optional)"
           value={form.sku}
           onChangeText={(v) => set('sku', v)}
-          placeholder="Enter barcode / SKU"
+          placeholder="Optional — enter barcode / SKU"
         />
 
         <TextField label="Description" value={form.description} onChangeText={(v) => set('description', v)} />

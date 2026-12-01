@@ -1,7 +1,7 @@
-import React from 'react';
+import React, { useRef } from 'react';
 import { View, Text, StyleSheet, Pressable, TextInput } from 'react-native';
 import { Ionicons } from '@expo/vector-icons';
-import { Select } from '@/components/ui';
+import { Select, useFormScroll } from '@/components/ui';
 import { colors, spacing, radius, currency } from '@/theme';
 import type { LineItem, Product } from '@/data/mockData';
 
@@ -17,6 +17,9 @@ export function LineItemsEditor({
   products: Product[];
   priceField: 'cost' | 'price';
 }) {
+  const formScroll = useFormScroll();
+  const rowRefs = useRef<Record<string, View | null>>({});
+
   const addProduct = (productId: string) => {
     const prod = products.find((p) => p.id === productId);
     if (!prod) return;
@@ -47,7 +50,13 @@ export function LineItemsEditor({
         <Text style={s.empty}>No line items yet.</Text>
       ) : (
         items.map((it) => (
-          <View key={it.productId} style={s.row}>
+          <View
+            key={it.productId}
+            ref={(el) => {
+              rowRefs.current[it.productId] = el;
+            }}
+            style={s.row}
+          >
             <View style={{ flex: 1 }}>
               <Text style={s.name}>{it.name}</Text>
               <Text style={s.meta}>
@@ -58,6 +67,8 @@ export function LineItemsEditor({
               style={s.qtyInput}
               value={String(it.qty)}
               onChangeText={(v) => setQty(it.productId, parseInt(v, 10) || 0)}
+              onFocus={() => formScroll?.ensureVisible(rowRefs.current[it.productId] ?? null)}
+              onBlur={() => formScroll?.clearFocused(rowRefs.current[it.productId] ?? null)}
               keyboardType="number-pad"
             />
             <Text style={s.lineTotal}>{currency(it.qty * it.unitCost)}</Text>

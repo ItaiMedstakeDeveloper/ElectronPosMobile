@@ -31,7 +31,7 @@ export default function Inventory() {
             <View key={p.id} style={[s.row, idx < sorted.length - 1 && s.divider]}>
               <View style={[s.cell, s.flex2]}>
                 <Text style={s.name}>{p.name}</Text>
-                <Text style={s.meta}>{p.sku} · {categoryName(p.categoryId)}</Text>
+                <Text style={s.meta}>{p.sku ? `${p.sku} · ${categoryName(p.categoryId)}` : categoryName(p.categoryId)}</Text>
               </View>
               <Text style={[s.cell, s.flex1, s.stock]}>{qty}</Text>
               <View style={[s.cell, s.flex1]}>

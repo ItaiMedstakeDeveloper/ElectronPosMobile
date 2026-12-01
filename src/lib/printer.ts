@@ -29,6 +29,15 @@ export type BtDevice = { name: string; address: string };
 const NOT_AVAILABLE =
   "Bluetooth printing needs the installed app (dev build) — it is not available in Expo Go.";
 
+// Android API level (0 on non-Android). Several Bluetooth rules key off the OS
+// version, so compute it in one place.
+function androidApiLevel(): number {
+  if (Platform.OS !== "android") return 0;
+  return typeof Platform.Version === "number"
+    ? Platform.Version
+    : parseInt(String(Platform.Version), 10);
+}
+
 // True only when the native module is actually wired in (a dev build).
 export function isBluetoothPrintingAvailable(): boolean {
   return !!BT && typeof BT.BluetoothManager?.scanDevices === "function";
@@ -44,10 +53,7 @@ export function isBluetoothPrintingAvailable(): boolean {
 // — a plain Deny must stop us, otherwise the native scan fails with no clue why.
 async function requestAndroidPermissions(): Promise<boolean> {
   if (Platform.OS !== "android") return true;
-  const api =
-    typeof Platform.Version === "number"
-      ? Platform.Version
-      : parseInt(String(Platform.Version), 10);
+  const api = androidApiLevel();
   try {
     const wanted = (
       api >= 31
@@ -76,12 +82,7 @@ export async function ensureBluetoothReady(): Promise<boolean> {
   }
   const granted = await requestAndroidPermissions();
   if (!granted) {
-    const api =
-      Platform.OS === "android"
-        ? typeof Platform.Version === "number"
-          ? Platform.Version
-          : parseInt(String(Platform.Version), 10)
-        : 0;
+    const api = androidApiLevel();
     // On older tablets the required permission is Location (and Location/GPS must
     // be on) — spell that out, since the prompt doesn't mention printing.
     notify(
@@ -116,7 +117,27 @@ export async function scanForPrinters(): Promise<{
     notify(NOT_AVAILABLE);
     return { paired: [], found: [] };
   }
-  const raw = await BT!.BluetoothManager.scanDevices();
+  let raw: any;
+  try {
+    raw = await BT!.BluetoothManager.scanDevices();
+  } catch (e: any) {
+    // The native module rejects with code "DISCOVER" / message "NOT_STARTED" when
+    // BluetoothAdapter.startDiscovery() returns false. On Android 11 and below,
+    // classic Bluetooth discovery requires Location *services* (GPS) to be switched
+    // ON — not just the Location permission, which we already granted above. That is
+    // the usual cause on older POS tablets, and the generic "check permissions"
+    // notice is misleading because the permission is fine. Give the real guidance.
+    console.warn("scanDevices failed:", e?.code, e?.message);
+    const api = androidApiLevel();
+    if (api > 0 && api < 31) {
+      throw new Error(
+        "Couldn't scan. Switch Location on in quick settings — Android needs it on for Bluetooth to find the printer — then tap Scan again.",
+      );
+    }
+    throw new Error(
+      "Couldn't scan. Make sure Bluetooth is on and the printer is powered on and discoverable, then try again.",
+    );
+  }
   const data = typeof raw === "string" ? JSON.parse(raw) : raw || {};
   return { paired: parseList(data.paired), found: parseList(data.found) };
 }

@@ -51,7 +51,13 @@ export default function Printers() {
         );
     } catch (e) {
       console.warn(e);
-      notify("Scan failed. Check Bluetooth is on and permissions are granted.");
+      // scanForPrinters throws an already-actionable message (e.g. Location is off on
+      // older tablets); fall back to the generic notice only if something else failed.
+      notify(
+        e instanceof Error && e.message
+          ? e.message
+          : "Scan failed. Check Bluetooth is on and permissions are granted.",
+      );
     } finally {
       setScanning(false);
     }

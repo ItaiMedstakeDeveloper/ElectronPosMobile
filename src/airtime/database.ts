@@ -720,12 +720,14 @@ export async function sellStock(
  *   - `limit`    cap the number of rows returned (for the "recent" view)
  * Called with no options it returns every sale (used by the reports screen).
  */
-export async function getSales(opts: {
-  network?: string;
-  sinceIso?: string;
-  untilIso?: string;
-  limit?: number;
-} = {}): Promise<SaleRow[]> {
+export async function getSales(
+  opts: {
+    network?: string;
+    sinceIso?: string;
+    untilIso?: string;
+    limit?: number;
+  } = {},
+): Promise<SaleRow[]> {
   const db = await getDatabase();
   const where: string[] = [];
   const params: (string | number)[] = [];

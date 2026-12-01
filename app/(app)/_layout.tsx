@@ -14,7 +14,7 @@ import { canAccess, homeFor } from "@/navigation";
 // narrow (mobile) screens get the bottom tab bar plus a slide-out drawer.
 export default function AppLayout() {
   const { role } = useAuth();
-  const { status: licenseStatus, trialStarted, trialActive } = useLicense();
+  const { status: licenseStatus } = useLicense();
   const { width } = useWindowDimensions();
   const pathname = usePathname();
   const wide = width >= BREAKPOINT_WIDE;
@@ -31,17 +31,13 @@ export default function AppLayout() {
   // Guard: no session -> back to the sign-in screen.
   if (!role) return <Redirect href="/" />;
 
-  // Trial/licence gate. Access requires an active licence OR a running trial.
-  // We wait for the licence check to finish ('loading') before deciding, to avoid
-  // flashing a gate screen at users who are actually licensed / mid-trial.
-  //   • Licensed            -> allowed straight through.
-  //   • No trial started    -> trial offer (appears after registration and on
-  //                            later logins until the trial is started).
-  //   • Trial still running -> allowed.
-  //   • Trial ended, unlicensed -> activation wall (must enter a licence key).
+  // Licence gate. Access requires an active licence. We wait for the licence
+  // check to finish ('loading') before deciding, to avoid flashing the gate at
+  // users who are actually licensed.
+  //   • Licensed   -> allowed straight through.
+  //   • Unlicensed -> activation wall (must enter a licence key).
   if (licenseStatus !== "loading" && licenseStatus !== "active") {
-    if (!trialStarted) return <Redirect href={"/trial" as any} />;
-    if (!trialActive) return <Redirect href={"/license" as any} />;
+    return <Redirect href={"/license" as any} />;
   }
 
   // Role guard: keep cashiers in the checkout flow and user management admin-only.

@@ -4,14 +4,13 @@ import {
     Text,
     StyleSheet,
     Pressable,
-    ScrollView,
     KeyboardAvoidingView,
     Platform,
 } from "react-native";
 import { Ionicons } from "@expo/vector-icons";
 import { SafeAreaView } from "react-native-safe-area-context";
 import { useRouter, Redirect } from "expo-router";
-import { Button, TextField } from "@/components/ui";
+import { Button, FormScrollView, TextField } from "@/components/ui";
 import { colors, spacing, radius } from "@/theme";
 import { useAuth } from "@/context/AuthContext";
 import { homeFor } from "@/navigation";
@@ -37,8 +36,8 @@ export default function SignUp() {
         const res = await register({ name, email, phone, password });
         setBusy(false);
         if (!res.ok) return setError(res.error);
-        // Go home; the app's trial/licence gate routes new, unlicensed accounts
-        // to the free-trial offer (see app/(app)/_layout.tsx).
+        // Go home; the app's licence gate routes new, unlicensed accounts to the
+        // activation wall (see app/(app)/_layout.tsx).
         router.replace(homeFor(res.user.role) as any);
     };
 
@@ -52,9 +51,8 @@ export default function SignUp() {
                 // from JS keyboard events here works regardless of edge-to-edge.
                 behavior={Platform.OS === "ios" ? "padding" : "height"}
             >
-                <ScrollView
+                <FormScrollView
                     contentContainerStyle={s.scroll}
-                    keyboardShouldPersistTaps="handled"
                     showsVerticalScrollIndicator={false}
                 >
                     <View style={s.card}>
@@ -159,7 +157,7 @@ export default function SignUp() {
                             </View>
                         </View>
                     </View>
-                </ScrollView>
+                </FormScrollView>
             </KeyboardAvoidingView>
         </SafeAreaView>
     );

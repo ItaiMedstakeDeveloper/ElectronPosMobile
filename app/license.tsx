@@ -4,28 +4,25 @@ import {
     Text,
     StyleSheet,
     Pressable,
-    ScrollView,
     KeyboardAvoidingView,
     Platform,
 } from "react-native";
 import { Ionicons } from "@expo/vector-icons";
 import { SafeAreaView } from "react-native-safe-area-context";
 import { useRouter, Redirect } from "expo-router";
-import { Button, TextField } from "@/components/ui";
+import { Button, FormScrollView, TextField } from "@/components/ui";
 import { colors, spacing, radius } from "@/theme";
 import { useAuth } from "@/context/AuthContext";
 import { useLicense } from "@/context/LicenseContext";
 import { homeFor } from "@/navigation";
 
-// Activation wall. Shown once the free trial has ended (or a licence has expired)
-// and no active licence is present — the app's gate (app/(app)/_layout.tsx) sends
-// unlicensed, trial-exhausted users here. The user reads off their Device ID,
-// sends it to us to obtain a key, then pastes the key to unlock the app.
+// Activation wall. Shown whenever no active licence is present — the app's gate
+// (app/(app)/_layout.tsx) sends unlicensed users here. The user reads off their
+// Device ID, sends it to us to obtain a key, then pastes the key to unlock the app.
 export default function LicenseScreen() {
     const router = useRouter();
     const { role, signOut } = useAuth();
-    const { status, deviceId, expiresAt, trialStarted, activate } =
-        useLicense();
+    const { status, deviceId, expiresAt, activate } = useLicense();
     const [token, setToken] = useState("");
     const [error, setError] = useState<string | null>(null);
     const [busy, setBusy] = useState(false);
@@ -43,9 +40,7 @@ export default function LicenseScreen() {
               }. Enter a new key to continue.`
             : status === "wrong-device"
               ? "This licence was issued for a different device. Send us this device's ID below for a new key."
-              : trialStarted
-                ? "Your free familiarisation period has ended. Enter a licence key to keep using the app."
-                : "Enter your licence key to unlock the app.";
+              : "Enter your licence key to unlock the app.";
 
     const submit = async () => {
         setError(null);
@@ -63,9 +58,8 @@ export default function LicenseScreen() {
                 style={s.flex}
                 behavior={Platform.OS === "ios" ? "padding" : "height"}
             >
-                <ScrollView
+                <FormScrollView
                     contentContainerStyle={s.scroll}
-                    keyboardShouldPersistTaps="handled"
                     showsVerticalScrollIndicator={false}
                 >
                     <View style={s.card}>
@@ -141,7 +135,7 @@ export default function LicenseScreen() {
                             </View>
                         </View>
                     </View>
-                </ScrollView>
+                </FormScrollView>
             </KeyboardAvoidingView>
         </SafeAreaView>
     );

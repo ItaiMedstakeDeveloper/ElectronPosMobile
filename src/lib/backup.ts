@@ -8,13 +8,12 @@ import { listShops } from "@/db/meta";
 // When restoring, keep THIS device's own identity + licence rather than the
 // backup's, so a backup file can't be used to move a licence onto another
 // device (and a same-device restore keeps working). Set to false to make restore
-// bring back the licence/trial that was in the backup instead.
+// bring back the licence that was in the backup instead.
 const PRESERVE_LICENSE_ON_RESTORE = true;
 const PRESERVED_KEYS = [
   "device_id",
   "license_token",
   "license_lastseen",
-  "trial_started_at",
 ];
 
 // Full-device backup. Every shop keeps its data in its own SQLite file plus the

@@ -5,7 +5,6 @@ import { useRouter } from 'expo-router';
 import { colors, spacing, radius } from '@/theme';
 import { NavMenu } from '@/components/NavMenu';
 import { ShopSwitcher } from '@/components/ShopSwitcher';
-import { TrialBadge } from '@/components/TrialBadge';
 import { useAuth, roleLabel } from '@/context/AuthContext';
 
 const initials = (s?: string | null) => {
@@ -44,7 +43,6 @@ export function Sidebar() {
       </ScrollView>
 
       <View style={s.account}>
-        <TrialBadge />
         <View style={s.accountRow}>
           <View style={s.avatar}>
             <Text style={s.avatarText}>{initials(user?.name || user?.email)}</Text>

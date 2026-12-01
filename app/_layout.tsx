@@ -27,8 +27,8 @@ function ShopScopedApp() {
   }
 
   return (
-    // LicenseProvider is device-wide (trial + licence), so it sits OUTSIDE the
-    // shop key — switching shops must not reset the trial countdown.
+    // LicenseProvider is device-wide (the licence is bound to the device, not a
+    // shop), so it sits OUTSIDE the shop key — switching shops must not re-run it.
     <LicenseProvider>
       <DataProvider key={`${activeShopId ?? 'none'}:${reloadNonce}`}>
         <CartProvider>

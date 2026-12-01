@@ -1,26 +1,24 @@
 import React, { useState } from "react";
 import { View, Text, StyleSheet, Pressable } from "react-native";
 import { Ionicons } from "@expo/vector-icons";
-import { Screen, Card, Badge, Button, FormModal, TextField } from "@/components/ui";
+import { Screen, Card, Badge, Button, FormModal } from "@/components/ui";
+import { ShopFields, emptyShop, type ShopForm } from "@/components/ShopFields";
 import { colors, spacing, radius } from "@/theme";
 import { useShop } from "@/context/ShopContext";
 import { confirmAction, notify } from "@/lib/confirm";
-
-type Form = { name: string; address: string; phone: string };
-const empty: Form = { name: "", address: "", phone: "" };
 
 export default function Shops() {
   const { shops, activeShopId, switching, createShop, switchShop, setDefault, removeShop } =
     useShop();
   const [modal, setModal] = useState(false);
-  const [form, setForm] = useState<Form>(empty);
+  const [form, setForm] = useState<ShopForm>(emptyShop);
   const [busy, setBusy] = useState(false);
 
-  const set = <K extends keyof Form>(k: K, v: Form[K]) =>
+  const set = <K extends keyof ShopForm>(k: K, v: ShopForm[K]) =>
     setForm((f) => ({ ...f, [k]: v }));
 
   const openAdd = () => {
-    setForm(empty);
+    setForm(emptyShop);
     setModal(true);
   };
 
@@ -121,29 +119,7 @@ export default function Shops() {
         onClose={() => setModal(false)}
         onSubmit={save}
       >
-        <Text style={s.note}>
-          A new shop starts with its own staff, products and sales. It becomes your active
-          shop right away.
-        </Text>
-        <TextField
-          label="Shop Name"
-          placeholder="e.g. Avondale Branch"
-          value={form.name}
-          onChangeText={(v) => set("name", v)}
-        />
-        <TextField
-          label="Address (optional)"
-          placeholder="e.g. 12 Main St, Harare"
-          value={form.address}
-          onChangeText={(v) => set("address", v)}
-        />
-        <TextField
-          label="Phone (optional)"
-          placeholder="+263 77 123 4567"
-          keyboardType="phone-pad"
-          value={form.phone}
-          onChangeText={(v) => set("phone", v)}
-        />
+        <ShopFields form={form} set={set} />
       </FormModal>
     </Screen>
   );
@@ -182,5 +158,4 @@ const s = StyleSheet.create({
     backgroundColor: colors.bg,
   },
   actionText: { fontSize: 14, fontWeight: "600", color: colors.primary },
-  note: { fontSize: 13, color: colors.textMuted, marginBottom: 4 },
 });

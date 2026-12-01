@@ -7,9 +7,11 @@ import { colors, spacing, radius } from "@/theme";
 import { exportBackup, restoreBackup } from "@/lib/backup";
 import { notify, confirmAction } from "@/lib/confirm";
 import { useShop } from "@/context/ShopContext";
+import { useLicense } from "@/context/LicenseContext";
 
 export default function Backup() {
   const { reloadAfterRestore } = useShop();
+  const { refresh: refreshLicense } = useLicense();
   const [busy, setBusy] = useState(false);
   const [last, setLast] = useState<string | null>(null);
 
@@ -44,6 +46,7 @@ export default function Backup() {
         const res = await restoreBackup(asset.uri);
         if (res.ok) {
           await reloadAfterRestore();
+          await refreshLicense();
           setBusy(false);
           notify(
             `Restore complete — ${res.shops} shop${res.shops === 1 ? "" : "s"} restored.`,

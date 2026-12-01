@@ -40,7 +40,9 @@ export default function LicenseScreen() {
               }. Enter a new key to continue.`
             : status === "wrong-device"
               ? "This licence was issued for a different device. Send us this device's ID below for a new key."
-              : "Enter your licence key to unlock the app.";
+              : status === "clock-behind"
+                ? "Your device date and time appear to be set in the past. Fix your device clock, then enter or retry your licence key."
+                : "Enter your licence key to unlock the app.";
 
     const submit = async () => {
         setError(null);

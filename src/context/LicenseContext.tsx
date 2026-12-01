@@ -8,7 +8,7 @@ import { verifyLicense, type LicenseCheck } from '@/lib/license/verify';
 // periodically while open it verifies the stored key and exposes the result;
 // the app chrome gates access on `status === 'active'`.
 
-type Status = 'loading' | 'active' | 'expired' | 'wrong-device' | 'invalid' | 'none';
+type Status = 'loading' | 'active' | 'expired' | 'wrong-device' | 'clock-behind' | 'invalid' | 'none';
 
 type ActivateResult = { ok: true } | { ok: false; error: string };
 
@@ -24,9 +24,6 @@ type LicenseState = {
 
 const LicenseContext = createContext<LicenseState | null>(null);
 
-// Allow up to a day of backwards clock drift (timezone/NTP jitter) before we
-// treat a rolled-back clock as tampering.
-const CLOCK_SKEW_SEC = 86400;
 // Re-verify periodically so long-lived POS sessions lock promptly at expiry
 // and keep `license_lastseen` advancing without requiring an app restart.
 const RECHECK_INTERVAL_MS = 15 * 60 * 1000;
@@ -37,6 +34,8 @@ function messageFor(check: LicenseCheck): string {
       return `This licence expired on ${check.expiresAt.toLocaleDateString()}. Please renew to continue.`;
     case 'wrong-device':
       return 'This licence was issued for a different device. Send us this device\'s ID for a new key.';
+    case 'clock-behind':
+      return 'Your device date and time appear to be set in the past. Please set the correct date and time and try again.';
     default:
       return 'That licence key is not valid. Check for typos and try again.';
   }
@@ -51,9 +50,10 @@ export function LicenseProvider({ children }: { children: React.ReactNode }) {
   const mountedRef = useRef(true);
   const inFlightRef = useRef<Promise<void> | null>(null);
 
-  // Read the clock, but never let it appear to run backwards past the recorded
-  // high-water mark (defeats setting the phone date back to dodge expiry).
-  const monotonicNowSec = async (): Promise<number> => {
+  // Read the clock, and never let it move backwards past the recorded
+  // high-water mark (Date.now() is UTC epoch time, so timezone/DST changes
+  // never move it backwards; only manual clock tampering does).
+  const monotonicNowSec = async (floorSec = 0): Promise<number> => {
     const nowSec = Math.floor(Date.now() / 1000);
     let lastSeen = 0;
     try {
@@ -62,7 +62,7 @@ export function LicenseProvider({ children }: { children: React.ReactNode }) {
     } catch {
       /* ignore */
     }
-    const effective = Math.max(nowSec, lastSeen);
+    const effective = Math.max(nowSec, lastSeen, floorSec);
     // Advance the high-water mark.
     if (effective > lastSeen) {
       try {
@@ -71,9 +71,7 @@ export function LicenseProvider({ children }: { children: React.ReactNode }) {
         /* ignore */
       }
     }
-    // Real tampering: wall clock is well behind what we've already seen.
-    const tampered = nowSec < lastSeen - CLOCK_SKEW_SEC;
-    return tampered ? effective : nowSec;
+    return effective;
   };
 
   const applyCheck = (check: LicenseCheck) => {
@@ -89,6 +87,11 @@ export function LicenseProvider({ children }: { children: React.ReactNode }) {
       setCustomer(check.payload.cid ?? null);
     } else if (check.status === 'wrong-device') {
       setStatus('wrong-device');
+      setExpiresAt(null);
+      setDaysLeft(null);
+      setCustomer(check.payload.cid ?? null);
+    } else if (check.status === 'clock-behind') {
+      setStatus('clock-behind');
       setExpiresAt(null);
       setDaysLeft(null);
       setCustomer(check.payload.cid ?? null);
@@ -173,6 +176,9 @@ export function LicenseProvider({ children }: { children: React.ReactNode }) {
       await db.setAppSetting('license_token', token.trim());
     } catch {
       return { ok: false, error: 'Could not save the licence on this device. Please try again.' };
+    }
+    if (typeof check.payload.iat === 'number') {
+      await monotonicNowSec(check.payload.iat);
     }
     applyCheck(check);
     return { ok: true };

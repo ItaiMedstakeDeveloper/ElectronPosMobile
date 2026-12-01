@@ -18,6 +18,7 @@ export type LicenseCheck =
   | { status: 'active'; payload: LicensePayload; expiresAt: Date; daysLeft: number }
   | { status: 'expired'; payload: LicensePayload; expiresAt: Date }
   | { status: 'wrong-device'; payload: LicensePayload }
+  | { status: 'clock-behind'; payload: LicensePayload }
   | { status: 'invalid' };
 
 const B64 = 'ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/';
@@ -68,6 +69,8 @@ function bytesToUtf8(bytes: Uint8Array): string {
 }
 
 const DAY = 86400;
+// Small tolerance for minor clock differences between issuer and device.
+const IAT_SKEW_SEC = 3600;
 
 // Verify a licence token for a device at a given time (epoch seconds).
 export function verifyLicense(token: string, deviceId: string, nowSec: number): LicenseCheck {
@@ -88,6 +91,10 @@ export function verifyLicense(token: string, deviceId: string, nowSec: number): 
       return { status: 'invalid' };
     }
     if (payload.did !== deviceId) return { status: 'wrong-device', payload };
+
+    if (typeof payload.iat === 'number' && nowSec < payload.iat - IAT_SKEW_SEC) {
+      return { status: 'clock-behind', payload };
+    }
 
     const expiresAt = new Date(payload.exp * 1000);
     if (nowSec > payload.exp) return { status: 'expired', payload, expiresAt };

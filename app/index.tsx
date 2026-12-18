@@ -1,4 +1,4 @@
-import React, { useState } from 'react';
+import React, { useEffect, useState } from 'react';
 import {
   View,
   Text,
@@ -14,6 +14,7 @@ import { Button, FormScrollView, TextField } from '@/components/ui';
 import { colors, spacing, radius } from '@/theme';
 import { useAuth } from '@/context/AuthContext';
 import { homeFor } from '@/navigation';
+import * as meta from '@/db/meta';
 
 type Tab = 'admin' | 'cashier';
 
@@ -31,6 +32,14 @@ export default function SignIn() {
 
   const [error, setError] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
+  // "Register" is only for first setup: hidden once this device has an owner.
+  const [hasOwner, setHasOwner] = useState<boolean | null>(null);
+  useEffect(() => {
+    meta
+      .hasRealOwner()
+      .then(setHasOwner)
+      .catch(() => setHasOwner(true));
+  }, []);
 
   // Already signed in → bounce to the right home for the role.
   if (role) return <Redirect href={homeFor(role) as any} />;
@@ -129,14 +138,16 @@ export default function SignIn() {
                   onPress={loginAdmin}
                   disabled={busy}
                 />
-                <View style={s.footerRow}>
-                  <Text style={s.footerText}>Don't have an account?</Text>
-                  <Link href="/signup" asChild>
-                    <Pressable>
-                      <Text style={s.link}>Register</Text>
-                    </Pressable>
-                  </Link>
-                </View>
+                {hasOwner === false ? (
+                  <View style={s.footerRow}>
+                    <Text style={s.footerText}>Don't have an account?</Text>
+                    <Link href="/signup" asChild>
+                      <Pressable>
+                        <Text style={s.link}>Register</Text>
+                      </Pressable>
+                    </Link>
+                  </View>
+                ) : null}
               </View>
             ) : (
               <View style={s.form}>

@@ -102,7 +102,7 @@ export async function initMeta(): Promise<void> {
     );
   `);
   await migrateFromLegacy(db);
-  await ensureSeedOwner(db);
+  await retireDemoOwner(db);
   await ensureShopSyncIds(db);
 }
 
@@ -183,24 +183,51 @@ async function migrateFromLegacy(db: SQLite.SQLiteDatabase): Promise<void> {
   }
 }
 
-// Guarantee at least one owner exists, so the app is never locked out. Mirrors
-// the demo admin the single-shop build seeded.
-async function ensureSeedOwner(db: SQLite.SQLiteDatabase): Promise<void> {
-  const row = await db.getFirstAsync<{ c: number }>(
-    "SELECT COUNT(*) AS c FROM owners",
+// Older versions created a demo owner on every device, with a password anyone
+// could look up. New devices start with no owner: the first person to open the
+// app registers as the owner (app/signup.tsx). On a device that still has the
+// demo account, it keeps working until a real owner exists, then it's switched
+// off. One the owner has given a new password counts as a real owner.
+const DEMO_OWNER_EMAIL = "admin@electronpos.co.zw";
+const DEMO_OWNER_PASSWORD = "admin123";
+
+async function isDemoOwner(row: { email: string | null; password: string }) {
+  return (
+    row.email === DEMO_OWNER_EMAIL &&
+    (await verifyPassword(DEMO_OWNER_PASSWORD, row.password))
   );
-  if ((row?.c ?? 0) > 0) return;
-  const hashed = await hashPassword("admin123");
-  await db.runAsync(
-    `INSERT INTO owners (name, email, phone, password, active, created_at, updated_at)
-         VALUES (?, ?, ?, ?, 1, ?, ?)`,
-    "Administrator",
-    "admin@electronpos.co.zw",
-    "+263771234567",
-    hashed,
-    today(),
-    today(),
+}
+
+async function realOwnerExists(db: SQLite.SQLiteDatabase): Promise<boolean> {
+  const rows = await db.getAllAsync<{ email: string | null; password: string }>(
+    "SELECT email, password FROM owners WHERE active = 1",
   );
+  for (const r of rows) if (!(await isDemoOwner(r))) return true;
+  return false;
+}
+
+// Does this device have its owner yet? If not, the login screen offers
+// "Register" (first setup); otherwise registering is closed.
+export async function hasRealOwner(): Promise<boolean> {
+  return realOwnerExists(await openMeta());
+}
+
+// Switch the demo owner off once a real owner exists (at start-up, and right
+// after the first owner registers).
+export async function retireDemoOwner(db?: SQLite.SQLiteDatabase): Promise<void> {
+  const conn = db ?? (await openMeta());
+  if (!(await realOwnerExists(conn))) return;
+  const demo = await conn.getFirstAsync<{ id: number; email: string | null; password: string }>(
+    "SELECT id, email, password FROM owners WHERE active = 1 AND email = ?",
+    DEMO_OWNER_EMAIL,
+  );
+  if (demo && (await isDemoOwner(demo))) {
+    await conn.runAsync(
+      "UPDATE owners SET active = 0, updated_at = ? WHERE id = ?",
+      today(),
+      demo.id,
+    );
+  }
 }
 
 // ---- Meta settings (device-level key/value) ----

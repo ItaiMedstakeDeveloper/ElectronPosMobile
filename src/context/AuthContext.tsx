@@ -92,7 +92,18 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
           return { ok: false, error: 'Password must be at least 6 characters.' };
         }
         try {
+          // One owner per device: registering is only for first setup. Anyone
+          // else is added by the owner from the Users screen. (A second owner
+          // would get full access, and couldn't back up the shop online — it
+          // belongs to the first owner's online account.)
+          if (await meta.hasRealOwner()) {
+            return {
+              ok: false,
+              error: 'This device already has an owner. Ask them to add you from the Users screen.',
+            };
+          }
           const created = await meta.registerOwner({ name: name.trim(), email, phone, password });
+          await meta.retireDemoOwner(); // the old demo login stops working
           setUser(created);
           linkOwnerInBackground(created, email, password);
           return { ok: true, user: created };

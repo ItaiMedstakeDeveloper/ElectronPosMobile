@@ -94,17 +94,25 @@ export const navSections: NavSection[] = [
     icon: "people-circle-outline",
     children: [{ label: "View Users", href: "/users", icon: "person-outline" }],
   },
-  {
-    type: "link",
-    label: "Shops",
-    href: "/shops",
-    icon: "storefront-outline",
-  },
+  // Single-shop mode for now: the Shops screen is hidden (see canAccess).
+  // Uncomment to bring back creating and switching shops.
+  // {
+  //   type: "link",
+  //   label: "Shops",
+  //   href: "/shops",
+  //   icon: "storefront-outline",
+  // },
   {
     type: "link",
     label: "Backup",
     href: "/backup",
     icon: "cloud-upload-outline",
+  },
+  {
+    type: "link",
+    label: "Sync Data",
+    href: "/sync",
+    icon: "sync-outline",
   },
   {
     type: "group",
@@ -163,8 +171,10 @@ export function canAccess(role: UserRole | null, pathname: string): boolean {
   // Only admins manage users and shops.
   if (pathname === "/users" || pathname.startsWith("/users/"))
     return role === "admin";
+  // Single-shop mode for now: nobody opens the Shops screen. Was:
+  //   return role === "admin";
   if (pathname === "/shops" || pathname.startsWith("/shops/"))
-    return role === "admin";
+    return false;
   if (pathname === "/backup" || pathname.startsWith("/backup/"))
     return role === "admin";
   return true;

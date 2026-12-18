@@ -4,6 +4,7 @@ import * as SQLite from "expo-sqlite";
 import * as meta from "@/db/meta";
 import * as db from "@/db/db";
 import { listShops } from "@/db/meta";
+import { pauseSync } from "@/lib/sync";
 
 // When restoring, keep THIS device's own identity + licence rather than the
 // backup's, so a backup file can't be used to move a licence onto another
@@ -103,6 +104,11 @@ export type RestoreResult =
 // database with the contents of the backup. DESTRUCTIVE — the caller must
 // confirm first, and must reload the app afterwards (see ShopContext.reloadAfterRestore).
 export async function restoreBackup(uri: string): Promise<RestoreResult> {
+  // Never overwrite the database files while a cloud sync is writing to them.
+  return pauseSync(() => restoreBackupNow(uri));
+}
+
+async function restoreBackupNow(uri: string): Promise<RestoreResult> {
   try {
     const raw = await FileSystem.readAsStringAsync(uri);
     let env: any;

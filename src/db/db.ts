@@ -1,19 +1,26 @@
 import * as SQLite from "expo-sqlite";
+import { Platform } from "react-native";
 import * as seed from "@/data/mockData";
 import { hashPassword, verifyPassword } from "@/lib/hash";
 import { getMetaSettings, setMetaSetting } from "@/db/meta";
+import {
+  SYNC_TABLES,
+  ensureSyncSchema,
+  getOutboxCounts,
+  type SyncTable,
+  type OutboxCounts,
+} from "@/db/syncSchema";
 import type {
-    Category,
-    Product,
-    Customer,
-    Supplier,
-    GRV,
-    PurchaseOrder,
-    LineItem,
-    AppUser,
-    UserRole,
+  Category,
+  Product,
+  Customer,
+  Supplier,
+  GRV,
+  PurchaseOrder,
+  LineItem,
+  AppUser,
+  UserRole,
 } from "@/data/mockData";
-
 // SQLite persistence for Categories, Products, Customers and Suppliers.
 // Products.categoryId is a real foreign key into categories.id (ON DELETE
 // RESTRICT) so a category that still has products cannot be deleted — the
@@ -41,32 +48,32 @@ let activeDbFile = "electronpos.db";
 // `open()` connects to the new file. Callers must re-run `initDb()` and reload
 // their data afterwards (the provider tree remounts to do this).
 export function setActiveDbFile(file: string): void {
-    if (file && file !== activeDbFile) {
-        activeDbFile = file;
-        dbPromise = null;
-    }
+  if (file && file !== activeDbFile) {
+    activeDbFile = file;
+    dbPromise = null;
+  }
 }
 
 export function getActiveDbFile(): string {
-    return activeDbFile;
+  return activeDbFile;
 }
 
 function open() {
-    if (!dbPromise) dbPromise = SQLite.openDatabaseAsync(activeDbFile);
-    return dbPromise;
+  if (!dbPromise) dbPromise = SQLite.openDatabaseAsync(activeDbFile);
+  return dbPromise;
 }
 
 // Close the active shop connection so its file can be overwritten (used by
 // restore). The next open() reopens the current active file.
 export async function closeActiveDb(): Promise<void> {
-    if (!dbPromise) return;
-    try {
-        const db = await dbPromise;
-        await db.closeAsync();
-    } catch {
-        /* already closed */
-    }
-    dbPromise = null;
+  if (!dbPromise) return;
+  try {
+    const db = await dbPromise;
+    await db.closeAsync();
+  } catch {
+    /* already closed */
+  }
+  dbPromise = null;
 }
 
 const today = () => new Date().toISOString().slice(0, 10);
@@ -75,32 +82,32 @@ const now = () => new Date().toISOString();
 // Add a column to an existing table only if it isn't already present. Safe to
 // run on every startup — used to evolve tables created by older app versions.
 async function ensureColumn(
-    db: SQLite.SQLiteDatabase,
-    table: string,
-    column: string,
-    decl: string,
+  db: SQLite.SQLiteDatabase,
+  table: string,
+  column: string,
+  decl: string,
 ): Promise<void> {
-    const cols = await db.getAllAsync<{ name: string }>(`PRAGMA table_info(${table})`);
-    if (!cols.some((c) => c.name === column)) {
-        await db.execAsync(`ALTER TABLE ${table} ADD COLUMN ${column} ${decl}`);
-    }
+  const cols = await db.getAllAsync<{ name: string }>(
+    `PRAGMA table_info(${table})`,
+  );
+  if (!cols.some((c) => c.name === column)) {
+    await db.execAsync(`ALTER TABLE ${table} ADD COLUMN ${column} ${decl}`);
+  }
 }
 
 // Rebuild the `users` table to the current schema (nullable email + phone)
 // when an older version created it with `email NOT NULL` and no phone column.
 // Existing rows are copied across so accounts survive the upgrade.
 async function migrateUsersTable(db: SQLite.SQLiteDatabase) {
-    const cols = await db.getAllAsync<{ name: string; notnull: number }>(
-        "PRAGMA table_info(users)",
-    );
-    if (cols.length === 0) return; // table not present yet
-    const hasPhone = cols.some((c) => c.name === "phone");
-    const emailNotNull = cols.some(
-        (c) => c.name === "email" && c.notnull === 1,
-    );
-    if (hasPhone && !emailNotNull) return; // already current
+  const cols = await db.getAllAsync<{ name: string; notnull: number }>(
+    "PRAGMA table_info(users)",
+  );
+  if (cols.length === 0) return; // table not present yet
+  const hasPhone = cols.some((c) => c.name === "phone");
+  const emailNotNull = cols.some((c) => c.name === "email" && c.notnull === 1);
+  if (hasPhone && !emailNotNull) return; // already current
 
-    await db.execAsync(`
+  await db.execAsync(`
     PRAGMA foreign_keys = OFF;
     CREATE TABLE users_new (
       id INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -124,10 +131,13 @@ async function migrateUsersTable(db: SQLite.SQLiteDatabase) {
 }
 
 export async function initDb() {
-    const db = await open();
-    await db.execAsync(`
+  const db = await open();
+  await db.execAsync(`
     PRAGMA journal_mode = WAL;
     PRAGMA foreign_keys = ON;
+    -- Wait (up to 5s) instead of failing with "database is locked" while the
+    -- sync engine is writing downloaded rows on its own connection.
+    PRAGMA busy_timeout = 5000;
     CREATE TABLE IF NOT EXISTS categories (
       id INTEGER PRIMARY KEY AUTOINCREMENT,
       name TEXT NOT NULL,
@@ -278,233 +288,242 @@ export async function initDb() {
     );
   `);
 
-    // Migrate an older `users` table (email NOT NULL, no phone column) to the
-    // current shape, preserving existing accounts. Runs only when needed.
-    await migrateUsersTable(db);
+  // Migrate an older `users` table (email NOT NULL, no phone column) to the
+  // current shape, preserving existing accounts. Runs only when needed.
+  await migrateUsersTable(db);
 
-    // Older DBs created the `sales` table before reversal was supported; add the
-    // columns if they're missing so transactions can be voided.
-    await ensureColumn(db, 'sales', 'reversed', 'INTEGER NOT NULL DEFAULT 0');
-    await ensureColumn(db, 'sales', 'reversed_at', 'TEXT');
+  // Older DBs created the `sales` table before reversal was supported; add the
+  // columns if they're missing so transactions can be voided.
+  await ensureColumn(db, "sales", "reversed", "INTEGER NOT NULL DEFAULT 0");
+  await ensureColumn(db, "sales", "reversed_at", "TEXT");
 
-    // Create the user unique indexes only after the migration has guaranteed the
-    // email/phone columns exist (older DBs had no phone column).
-    await db.execAsync(`
+  // Create the user unique indexes only after the migration has guaranteed the
+  // email/phone columns exist (older DBs had no phone column).
+  await db.execAsync(`
     CREATE UNIQUE INDEX IF NOT EXISTS idx_users_email ON users(email) WHERE email IS NOT NULL;
     CREATE UNIQUE INDEX IF NOT EXISTS idx_users_phone ON users(phone) WHERE phone IS NOT NULL;
   `);
 
-    // Seed once, mapping the mock string ids (c1, p1…) to fresh integer primary keys.
-    const row = await db.getFirstAsync<{ c: number }>(
-        "SELECT COUNT(*) as c FROM categories",
-    );
-    if ((row?.c ?? 0) === 0) {
-        const idMap: Record<string, number> = {};
-        for (const c of seed.categories) {
-            const res = await db.runAsync(
-                "INSERT INTO categories (name, createdAt) VALUES (?, ?)",
-                c.name,
-                c.createdAt,
-            );
-            idMap[c.id] = res.lastInsertRowId;
-        }
-        for (const p of seed.products) {
-            await db.runAsync(
-                `INSERT INTO products (name, sku, categoryId, description, cost, price, unit, taxGroup, stock, reorderLevel)
+  // Seed once, mapping the mock string ids (c1, p1…) to fresh integer primary keys.
+  const row = await db.getFirstAsync<{ c: number }>(
+    "SELECT COUNT(*) as c FROM categories",
+  );
+  if ((row?.c ?? 0) === 0) {
+    const idMap: Record<string, number> = {};
+    for (const c of seed.categories) {
+      const res = await db.runAsync(
+        "INSERT INTO categories (name, createdAt) VALUES (?, ?)",
+        c.name,
+        c.createdAt,
+      );
+      idMap[c.id] = res.lastInsertRowId;
+    }
+    for (const p of seed.products) {
+      await db.runAsync(
+        `INSERT INTO products (name, sku, categoryId, description, cost, price, unit, taxGroup, stock, reorderLevel)
          VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
-                p.name,
-                p.sku,
-                idMap[p.categoryId] ?? 1,
-                p.description,
-                p.cost,
-                p.price,
-                p.unit,
-                p.taxGroup,
-                p.stock,
-                p.reorderLevel,
-            );
-        }
+        p.name,
+        p.sku,
+        idMap[p.categoryId] ?? 1,
+        p.description,
+        p.cost,
+        p.price,
+        p.unit,
+        p.taxGroup,
+        p.stock,
+        p.reorderLevel,
+      );
     }
+  }
 
-    // Seed a sample cashier once per shop. Admin accounts are global "owners"
-    // that live in the meta store (see src/db/meta.ts) — a shop only holds its
-    // own managers and cashiers. The credential is stored as a salted SHA-256
-    // hash in the `password` column.
-    const userRow = await db.getFirstAsync<{ c: number }>(
-        "SELECT COUNT(*) as c FROM users",
-    );
-    if ((userRow?.c ?? 0) === 0) {
-        const hashed = await hashPassword("1234");
-        await db.runAsync(
-            `INSERT INTO users (name, email, phone, password, role, active, created_at, updated_at)
+  // Seed a sample cashier once per shop. Admin accounts are global "owners"
+  // that live in the meta store (see src/db/meta.ts) — a shop only holds its
+  // own managers and cashiers. The credential is stored as a salted SHA-256
+  // hash in the `password` column.
+  const userRow = await db.getFirstAsync<{ c: number }>(
+    "SELECT COUNT(*) as c FROM users",
+  );
+  if ((userRow?.c ?? 0) === 0) {
+    const hashed = await hashPassword("1234");
+    await db.runAsync(
+      `INSERT INTO users (name, email, phone, password, role, active, created_at, updated_at)
          VALUES (?, ?, ?, ?, ?, 1, ?, ?)`,
-            "Cashier",
-            null,
-            "+263770000000",
-            hashed,
-            "cashier",
-            today(),
-            today(),
-        );
-    }
-
-    // Seed customers once, mapping the mock records onto the migration columns.
-    const custRow = await db.getFirstAsync<{ c: number }>(
-        "SELECT COUNT(*) as c FROM customers",
+      "Cashier",
+      null,
+      "+263770000000",
+      hashed,
+      "cashier",
+      today(),
+      today(),
     );
-    if ((custRow?.c ?? 0) === 0) {
-        for (const c of seed.customers) {
-            await db.runAsync(
-                `INSERT INTO customers
+  }
+
+  // Seed customers once, mapping the mock records onto the migration columns.
+  const custRow = await db.getFirstAsync<{ c: number }>(
+    "SELECT COUNT(*) as c FROM customers",
+  );
+  if ((custRow?.c ?? 0) === 0) {
+    for (const c of seed.customers) {
+      await db.runAsync(
+        `INSERT INTO customers
           (customer_name, code, customer_tinnumber, customer_vatnumber, customer_address, customer_phonenumber, customer_status, created_at, updated_at)
          VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`,
-                c.name,
-                c.code,
-                c.tin,
-                c.vat,
-                c.address,
-                c.phone,
-                c.status,
-                today(),
-                today(),
-            );
-        }
+        c.name,
+        c.code,
+        c.tin,
+        c.vat,
+        c.address,
+        c.phone,
+        c.status,
+        today(),
+        today(),
+      );
     }
+  }
 
-    // Seed suppliers once, mapping the mock records onto the migration columns.
-    const supRow = await db.getFirstAsync<{ c: number }>(
-        "SELECT COUNT(*) as c FROM suppliers",
-    );
-    if ((supRow?.c ?? 0) === 0) {
-        for (const su of seed.suppliers) {
-            await db.runAsync(
-                `INSERT INTO suppliers
+  // Seed suppliers once, mapping the mock records onto the migration columns.
+  const supRow = await db.getFirstAsync<{ c: number }>(
+    "SELECT COUNT(*) as c FROM suppliers",
+  );
+  if ((supRow?.c ?? 0) === 0) {
+    for (const su of seed.suppliers) {
+      await db.runAsync(
+        `INSERT INTO suppliers
           (supplier_name, supplier_tinnumber, supplier_vatnumber, supplier_address, supplier_phonenumber, supplier_contactperson, supplier_contactpersonnumber, type, created_at, updated_at)
          VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
-                su.name,
-                su.tin,
-                su.vat,
-                su.address,
-                su.phone,
-                su.contactPerson,
-                su.contactPhone,
-                su.type,
-                today(),
-                today(),
-            );
-        }
+        su.name,
+        su.tin,
+        su.vat,
+        su.address,
+        su.phone,
+        su.contactPerson,
+        su.contactPhone,
+        su.type,
+        today(),
+        today(),
+      );
     }
+  }
+
+  // Cloud-sync groundwork (UUIDs + change queue). Runs after seeding so seeded
+  // rows are queued for their first upload too. A failure rolls back and is
+  // retried on the next start; it must never stop the till from opening.
+  try {
+    await ensureSyncSchema(db);
+  } catch (e) {
+    console.error("Sync schema setup failed (will retry next start)", e);
+  }
 }
 
 export async function getCategories(): Promise<Category[]> {
-    const db = await open();
-    const rows = await db.getAllAsync<any>(
-        "SELECT * FROM categories ORDER BY id DESC",
-    );
-    return rows.map((r) => ({
-        id: String(r.id),
-        name: r.name,
-        createdAt: r.createdAt,
-    }));
+  const db = await open();
+  const rows = await db.getAllAsync<any>(
+    "SELECT * FROM categories ORDER BY id DESC",
+  );
+  return rows.map((r) => ({
+    id: String(r.id),
+    name: r.name,
+    createdAt: r.createdAt,
+  }));
 }
 
 export async function addCategory(name: string): Promise<void> {
-    const db = await open();
-    await db.runAsync(
-        "INSERT INTO categories (name, createdAt) VALUES (?, ?)",
-        name,
-        today(),
-    );
+  const db = await open();
+  await db.runAsync(
+    "INSERT INTO categories (name, createdAt) VALUES (?, ?)",
+    name,
+    today(),
+  );
 }
 
 export async function updateCategory(id: string, name: string): Promise<void> {
-    const db = await open();
-    await db.runAsync(
-        "UPDATE categories SET name = ? WHERE id = ?",
-        name,
-        Number(id),
-    );
+  const db = await open();
+  await db.runAsync(
+    "UPDATE categories SET name = ? WHERE id = ?",
+    name,
+    Number(id),
+  );
 }
 
 export async function deleteCategory(id: string): Promise<void> {
-    const db = await open();
-    // Throws (FOREIGN KEY constraint failed) if products still reference this category.
-    await db.runAsync("DELETE FROM categories WHERE id = ?", Number(id));
+  const db = await open();
+  // Throws (FOREIGN KEY constraint failed) if products still reference this category.
+  await db.runAsync("DELETE FROM categories WHERE id = ?", Number(id));
 }
 
 export async function countProductsInCategory(id: string): Promise<number> {
-    const db = await open();
-    const row = await db.getFirstAsync<{ c: number }>(
-        "SELECT COUNT(*) as c FROM products WHERE categoryId = ?",
-        Number(id),
-    );
-    return row?.c ?? 0;
+  const db = await open();
+  const row = await db.getFirstAsync<{ c: number }>(
+    "SELECT COUNT(*) as c FROM products WHERE categoryId = ?",
+    Number(id),
+  );
+  return row?.c ?? 0;
 }
 
 // ---- Products ----
 export async function getProducts(): Promise<Product[]> {
-    const db = await open();
-    const rows = await db.getAllAsync<any>(
-        "SELECT * FROM products ORDER BY id DESC",
-    );
-    return rows.map((r) => ({
-        id: String(r.id),
-        name: r.name,
-        sku: r.sku,
-        categoryId: String(r.categoryId),
-        description: r.description,
-        cost: r.cost,
-        price: r.price,
-        unit: r.unit,
-        taxGroup: r.taxGroup,
-        stock: r.stock,
-        reorderLevel: r.reorderLevel,
-    }));
+  const db = await open();
+  const rows = await db.getAllAsync<any>(
+    "SELECT * FROM products ORDER BY id DESC",
+  );
+  return rows.map((r) => ({
+    id: String(r.id),
+    name: r.name,
+    sku: r.sku,
+    categoryId: String(r.categoryId),
+    description: r.description,
+    cost: r.cost,
+    price: r.price,
+    unit: r.unit,
+    taxGroup: r.taxGroup,
+    stock: r.stock,
+    reorderLevel: r.reorderLevel,
+  }));
 }
 
 export async function addProduct(p: Omit<Product, "id">): Promise<void> {
-    const db = await open();
-    await db.runAsync(
-        `INSERT INTO products (name, sku, categoryId, description, cost, price, unit, taxGroup, stock, reorderLevel)
+  const db = await open();
+  await db.runAsync(
+    `INSERT INTO products (name, sku, categoryId, description, cost, price, unit, taxGroup, stock, reorderLevel)
      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
-        p.name,
-        p.sku,
-        Number(p.categoryId),
-        p.description,
-        p.cost,
-        p.price,
-        p.unit,
-        p.taxGroup,
-        p.stock,
-        p.reorderLevel,
-    );
+    p.name,
+    p.sku,
+    Number(p.categoryId),
+    p.description,
+    p.cost,
+    p.price,
+    p.unit,
+    p.taxGroup,
+    p.stock,
+    p.reorderLevel,
+  );
 }
 
 export async function updateProduct(
-    id: string,
-    p: Omit<Product, "id">,
+  id: string,
+  p: Omit<Product, "id">,
 ): Promise<void> {
-    const db = await open();
-    await db.runAsync(
-        `UPDATE products SET name = ?, sku = ?, categoryId = ?, description = ?, cost = ?, price = ?,
+  const db = await open();
+  await db.runAsync(
+    `UPDATE products SET name = ?, sku = ?, categoryId = ?, description = ?, cost = ?, price = ?,
        unit = ?, taxGroup = ?, stock = ?, reorderLevel = ? WHERE id = ?`,
-        p.name,
-        p.sku,
-        Number(p.categoryId),
-        p.description,
-        p.cost,
-        p.price,
-        p.unit,
-        p.taxGroup,
-        p.stock,
-        p.reorderLevel,
-        Number(id),
-    );
+    p.name,
+    p.sku,
+    Number(p.categoryId),
+    p.description,
+    p.cost,
+    p.price,
+    p.unit,
+    p.taxGroup,
+    p.stock,
+    p.reorderLevel,
+    Number(id),
+  );
 }
 
 export async function deleteProduct(id: string): Promise<void> {
-    const db = await open();
-    await db.runAsync("DELETE FROM products WHERE id = ?", Number(id));
+  const db = await open();
+  await db.runAsync("DELETE FROM products WHERE id = ?", Number(id));
 }
 
 // ---- Customers ----
@@ -513,132 +532,132 @@ export async function deleteProduct(id: string): Promise<void> {
 // here and not persisted.
 
 export async function getCustomers(): Promise<Customer[]> {
-    const db = await open();
-    const rows = await db.getAllAsync<any>(
-        "SELECT * FROM customers ORDER BY id DESC",
-    );
-    return rows.map((r) => ({
-        id: String(r.id),
-        name: r.customer_name,
-        code: r.code,
-        phone: r.customer_phonenumber,
-        email: "",
-        address: r.customer_address,
-        tin: r.customer_tinnumber,
-        vat: r.customer_vatnumber,
-        type: "Cash",
-        status: r.customer_status === "Active" ? "Active" : "Not Active",
-        balance: 0,
-    }));
+  const db = await open();
+  const rows = await db.getAllAsync<any>(
+    "SELECT * FROM customers ORDER BY id DESC",
+  );
+  return rows.map((r) => ({
+    id: String(r.id),
+    name: r.customer_name,
+    code: r.code,
+    phone: r.customer_phonenumber,
+    email: "",
+    address: r.customer_address,
+    tin: r.customer_tinnumber,
+    vat: r.customer_vatnumber,
+    type: "Cash",
+    status: r.customer_status === "Active" ? "Active" : "Not Active",
+    balance: 0,
+  }));
 }
 
 export async function addCustomer(c: Omit<Customer, "id">): Promise<void> {
-    const db = await open();
-    await db.runAsync(
-        `INSERT INTO customers
+  const db = await open();
+  await db.runAsync(
+    `INSERT INTO customers
       (customer_name, code, customer_tinnumber, customer_vatnumber, customer_address, customer_phonenumber, customer_status, created_at, updated_at)
      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`,
-        c.name,
-        c.code,
-        c.tin,
-        c.vat,
-        c.address,
-        c.phone,
-        c.status,
-        today(),
-        today(),
-    );
+    c.name,
+    c.code,
+    c.tin,
+    c.vat,
+    c.address,
+    c.phone,
+    c.status,
+    today(),
+    today(),
+  );
 }
 
 export async function updateCustomer(
-    id: string,
-    c: Omit<Customer, "id">,
+  id: string,
+  c: Omit<Customer, "id">,
 ): Promise<void> {
-    const db = await open();
-    await db.runAsync(
-        `UPDATE customers SET customer_name = ?, code = ?, customer_tinnumber = ?, customer_vatnumber = ?,
+  const db = await open();
+  await db.runAsync(
+    `UPDATE customers SET customer_name = ?, code = ?, customer_tinnumber = ?, customer_vatnumber = ?,
        customer_address = ?, customer_phonenumber = ?, customer_status = ?, updated_at = ? WHERE id = ?`,
-        c.name,
-        c.code,
-        c.tin,
-        c.vat,
-        c.address,
-        c.phone,
-        c.status,
-        today(),
-        Number(id),
-    );
+    c.name,
+    c.code,
+    c.tin,
+    c.vat,
+    c.address,
+    c.phone,
+    c.status,
+    today(),
+    Number(id),
+  );
 }
 
 export async function deleteCustomer(id: string): Promise<void> {
-    const db = await open();
-    await db.runAsync("DELETE FROM customers WHERE id = ?", Number(id));
+  const db = await open();
+  await db.runAsync("DELETE FROM customers WHERE id = ?", Number(id));
 }
 
 // ---- Suppliers ----
 // Rows map onto the Laravel `suppliers` migration columns.
 
 export async function getSuppliers(): Promise<Supplier[]> {
-    const db = await open();
-    const rows = await db.getAllAsync<any>(
-        "SELECT * FROM suppliers ORDER BY id DESC",
-    );
-    return rows.map((r) => ({
-        id: String(r.id),
-        name: r.supplier_name,
-        tin: r.supplier_tinnumber,
-        vat: r.supplier_vatnumber,
-        address: r.supplier_address,
-        type: r.type,
-        phone: r.supplier_phonenumber,
-        contactPerson: r.supplier_contactperson,
-        contactPhone: r.supplier_contactpersonnumber,
-    }));
+  const db = await open();
+  const rows = await db.getAllAsync<any>(
+    "SELECT * FROM suppliers ORDER BY id DESC",
+  );
+  return rows.map((r) => ({
+    id: String(r.id),
+    name: r.supplier_name,
+    tin: r.supplier_tinnumber,
+    vat: r.supplier_vatnumber,
+    address: r.supplier_address,
+    type: r.type,
+    phone: r.supplier_phonenumber,
+    contactPerson: r.supplier_contactperson,
+    contactPhone: r.supplier_contactpersonnumber,
+  }));
 }
 
 export async function addSupplier(su: Omit<Supplier, "id">): Promise<void> {
-    const db = await open();
-    await db.runAsync(
-        `INSERT INTO suppliers
+  const db = await open();
+  await db.runAsync(
+    `INSERT INTO suppliers
       (supplier_name, supplier_tinnumber, supplier_vatnumber, supplier_address, supplier_phonenumber, supplier_contactperson, supplier_contactpersonnumber, type, created_at, updated_at)
      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
-        su.name,
-        su.tin,
-        su.vat,
-        su.address,
-        su.phone,
-        su.contactPerson,
-        su.contactPhone,
-        su.type,
-        today(),
-        today(),
-    );
+    su.name,
+    su.tin,
+    su.vat,
+    su.address,
+    su.phone,
+    su.contactPerson,
+    su.contactPhone,
+    su.type,
+    today(),
+    today(),
+  );
 }
 
 export async function updateSupplier(
-    id: string,
-    su: Omit<Supplier, "id">,
+  id: string,
+  su: Omit<Supplier, "id">,
 ): Promise<void> {
-    const db = await open();
-    await db.runAsync(
-        `UPDATE suppliers SET supplier_name = ?, supplier_tinnumber = ?, supplier_vatnumber = ?, supplier_address = ?,
+  const db = await open();
+  await db.runAsync(
+    `UPDATE suppliers SET supplier_name = ?, supplier_tinnumber = ?, supplier_vatnumber = ?, supplier_address = ?,
        supplier_phonenumber = ?, supplier_contactperson = ?, supplier_contactpersonnumber = ?, type = ?, updated_at = ? WHERE id = ?`,
-        su.name,
-        su.tin,
-        su.vat,
-        su.address,
-        su.phone,
-        su.contactPerson,
-        su.contactPhone,
-        su.type,
-        today(),
-        Number(id),
-    );
+    su.name,
+    su.tin,
+    su.vat,
+    su.address,
+    su.phone,
+    su.contactPerson,
+    su.contactPhone,
+    su.type,
+    today(),
+    Number(id),
+  );
 }
 
 export async function deleteSupplier(id: string): Promise<void> {
-    const db = await open();
-    await db.runAsync("DELETE FROM suppliers WHERE id = ?", Number(id));
+  const db = await open();
+  await db.runAsync("DELETE FROM suppliers WHERE id = ?", Number(id));
 }
 
 // ---- GRVs (Goods Received Vouchers) ----
@@ -650,80 +669,83 @@ export async function deleteSupplier(id: string): Promise<void> {
 const grvNumber = (id: number) => `GRN-${String(id).padStart(4, "0")}`;
 
 export async function getGRVs(): Promise<GRV[]> {
-    const db = await open();
-    const headers = await db.getAllAsync<any>(
-        "SELECT * FROM g_r_v_s ORDER BY id DESC",
-    );
-    const lines = await db.getAllAsync<any>(
-        "SELECT * FROM stocks ORDER BY id ASC",
-    );
-    const byGrv: Record<string, LineItem[]> = {};
-    for (const l of lines) {
-        const key = String(l.grv_id);
-        (byGrv[key] ??= []).push({
-            productId: l.product_id == null ? "" : String(l.product_id),
-            name: l.product_name,
-            unit: l.measurement,
-            qty: l.quantity,
-            unitCost: l.unit_cost,
-        });
-    }
-    return headers.map((r) => ({
-        id: String(r.id),
-        number: grvNumber(r.id),
-        supplierId: r.supplier_id == null ? "" : String(r.supplier_id),
-        date: r.grn_date,
-        paymentMethod: r.payment_method,
-        items: byGrv[String(r.id)] ?? [],
-        total: Number(r.total),
-    }));
+  const db = await open();
+  const headers = await db.getAllAsync<any>(
+    "SELECT * FROM g_r_v_s ORDER BY id DESC",
+  );
+  const lines = await db.getAllAsync<any>(
+    "SELECT * FROM stocks ORDER BY id ASC",
+  );
+  const byGrv: Record<string, LineItem[]> = {};
+  for (const l of lines) {
+    const key = String(l.grv_id);
+    (byGrv[key] ??= []).push({
+      productId: l.product_id == null ? "" : String(l.product_id),
+      name: l.product_name,
+      unit: l.measurement,
+      qty: l.quantity,
+      unitCost: l.unit_cost,
+    });
+  }
+  return headers.map((r) => ({
+    id: String(r.id),
+    number: grvNumber(r.id),
+    supplierId: r.supplier_id == null ? "" : String(r.supplier_id),
+    date: r.grn_date,
+    paymentMethod: r.payment_method,
+    items: byGrv[String(r.id)] ?? [],
+    total: Number(r.total),
+  }));
 }
 
 export async function addGRV(
-    g: Omit<GRV, "id" | "number">,
-    opts?: { purchaseOrderId?: string | null; supplierInvoiceNumber?: string | null },
+  g: Omit<GRV, "id" | "number">,
+  opts?: {
+    purchaseOrderId?: string | null;
+    supplierInvoiceNumber?: string | null;
+  },
 ): Promise<void> {
-    const db = await open();
-    const stamp = today();
-    await db.withTransactionAsync(async () => {
-        const res = await db.runAsync(
-            `INSERT INTO g_r_v_s
+  const db = await open();
+  const stamp = today();
+  await db.withTransactionAsync(async () => {
+    const res = await db.runAsync(
+      `INSERT INTO g_r_v_s
           (supplier_id, purchase_order_id, grn_date, payment_method, total, supplier_invoicenumber, status, created_at, updated_at)
          VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`,
-            g.supplierId ? Number(g.supplierId) : null,
-            opts?.purchaseOrderId ? Number(opts.purchaseOrderId) : null,
-            g.date,
-            g.paymentMethod,
-            String(g.total),
-            opts?.supplierInvoiceNumber ?? "",
-            "published",
-            stamp,
-            stamp,
-        );
-        const grvId = res.lastInsertRowId;
-        for (const it of g.items) {
-            await db.runAsync(
-                `INSERT INTO stocks
+      g.supplierId ? Number(g.supplierId) : null,
+      opts?.purchaseOrderId ? Number(opts.purchaseOrderId) : null,
+      g.date,
+      g.paymentMethod,
+      String(g.total),
+      opts?.supplierInvoiceNumber ?? "",
+      "published",
+      stamp,
+      stamp,
+    );
+    const grvId = res.lastInsertRowId;
+    for (const it of g.items) {
+      await db.runAsync(
+        `INSERT INTO stocks
               (grv_id, product_id, product_name, measurement, quantity, unit_cost, total_cost, created_at, updated_at)
              VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`,
-                grvId,
-                it.productId ? Number(it.productId) : null,
-                it.name,
-                it.unit,
-                it.qty,
-                it.unitCost,
-                it.qty * it.unitCost,
-                stamp,
-                stamp,
-            );
-        }
-    });
+        grvId,
+        it.productId ? Number(it.productId) : null,
+        it.name,
+        it.unit,
+        it.qty,
+        it.unitCost,
+        it.qty * it.unitCost,
+        stamp,
+        stamp,
+      );
+    }
+  });
 }
 
 export async function deleteGRV(id: string): Promise<void> {
-    const db = await open();
-    // stocks rows are removed by the ON DELETE CASCADE foreign key.
-    await db.runAsync("DELETE FROM g_r_v_s WHERE id = ?", Number(id));
+  const db = await open();
+  // stocks rows are removed by the ON DELETE CASCADE foreign key.
+  await db.runAsync("DELETE FROM g_r_v_s WHERE id = ?", Number(id));
 }
 
 // ---- Stock levels ----
@@ -736,31 +758,31 @@ export async function deleteGRV(id: string): Promise<void> {
 export type StockLevel = { received: number; costValue: number };
 
 export async function getStockLevels(): Promise<Record<string, StockLevel>> {
-    const db = await open();
-    const rows = await db.getAllAsync<any>(
-        `SELECT product_id,
+  const db = await open();
+  const rows = await db.getAllAsync<any>(
+    `SELECT product_id,
                 SUM(quantity)   AS received,
                 SUM(total_cost) AS costValue
          FROM stocks
          WHERE product_id IS NOT NULL
          GROUP BY product_id`,
-    );
-    const map: Record<string, StockLevel> = {};
-    for (const r of rows) {
-        map[String(r.product_id)] = {
-            received: Number(r.received) || 0,
-            costValue: Number(r.costValue) || 0,
-        };
-    }
-    return map;
+  );
+  const map: Record<string, StockLevel> = {};
+  for (const r of rows) {
+    map[String(r.product_id)] = {
+      received: Number(r.received) || 0,
+      costValue: Number(r.costValue) || 0,
+    };
+  }
+  return map;
 }
 
 export async function getTotalStockValue(): Promise<number> {
-    const db = await open();
-    const row = await db.getFirstAsync<{ v: number }>(
-        "SELECT COALESCE(SUM(total_cost), 0) AS v FROM stocks",
-    );
-    return Number(row?.v ?? 0);
+  const db = await open();
+  const row = await db.getFirstAsync<{ v: number }>(
+    "SELECT COALESCE(SUM(total_cost), 0) AS v FROM stocks",
+  );
+  return Number(row?.v ?? 0);
 }
 
 // ---- Purchase Orders ----
@@ -774,95 +796,98 @@ export async function getTotalStockValue(): Promise<number> {
 const poNumber = (id: number) => `PO-${1000 + id}`;
 
 export async function getPurchaseOrders(): Promise<PurchaseOrder[]> {
-    const db = await open();
-    const headers = await db.getAllAsync<any>(
-        "SELECT * FROM purchase_orders ORDER BY id DESC",
-    );
-    const lines = await db.getAllAsync<any>(
-        "SELECT * FROM purchase_order_item ORDER BY id ASC",
-    );
-    const byPo: Record<string, LineItem[]> = {};
-    for (const l of lines) {
-        const key = String(l.purchase_order_id);
-        (byPo[key] ??= []).push({
-            productId: l.product_id == null ? "" : String(l.product_id),
-            name: l.product_name,
-            unit: l.measurement,
-            qty: l.quantity,
-            unitCost: l.unit_cost,
-        });
-    }
-    return headers.map((r) => ({
-        id: String(r.id),
-        number: poNumber(r.id),
-        supplierId: r.supplier_id == null ? "" : String(r.supplier_id),
-        date: r.purchaseorder_date,
-        expectedDate: r.expected_date ?? "",
-        paymentMethod: r.payment_method,
-        invoiceNumber: r.supplier_invoicenumber ?? "",
-        items: byPo[String(r.id)] ?? [],
-        total: Number(r.total),
-        status: r.status ?? "pending",
-    }));
+  const db = await open();
+  const headers = await db.getAllAsync<any>(
+    "SELECT * FROM purchase_orders ORDER BY id DESC",
+  );
+  const lines = await db.getAllAsync<any>(
+    "SELECT * FROM purchase_order_item ORDER BY id ASC",
+  );
+  const byPo: Record<string, LineItem[]> = {};
+  for (const l of lines) {
+    const key = String(l.purchase_order_id);
+    (byPo[key] ??= []).push({
+      productId: l.product_id == null ? "" : String(l.product_id),
+      name: l.product_name,
+      unit: l.measurement,
+      qty: l.quantity,
+      unitCost: l.unit_cost,
+    });
+  }
+  return headers.map((r) => ({
+    id: String(r.id),
+    number: poNumber(r.id),
+    supplierId: r.supplier_id == null ? "" : String(r.supplier_id),
+    date: r.purchaseorder_date,
+    expectedDate: r.expected_date ?? "",
+    paymentMethod: r.payment_method,
+    invoiceNumber: r.supplier_invoicenumber ?? "",
+    items: byPo[String(r.id)] ?? [],
+    total: Number(r.total),
+    status: r.status ?? "pending",
+  }));
 }
 
 // Update a purchase order's status (e.g. 'pending' → 'received' when a GRV is
 // created against it).
-export async function updatePurchaseOrderStatus(id: string, status: string): Promise<void> {
-    const db = await open();
-    await db.runAsync(
-        "UPDATE purchase_orders SET status = ?, updated_at = ? WHERE id = ?",
-        status,
-        today(),
-        Number(id),
-    );
+export async function updatePurchaseOrderStatus(
+  id: string,
+  status: string,
+): Promise<void> {
+  const db = await open();
+  await db.runAsync(
+    "UPDATE purchase_orders SET status = ?, updated_at = ? WHERE id = ?",
+    status,
+    today(),
+    Number(id),
+  );
 }
 
 export async function addPurchaseOrder(
-    po: Omit<PurchaseOrder, "id" | "number">,
+  po: Omit<PurchaseOrder, "id" | "number">,
 ): Promise<void> {
-    const db = await open();
-    const stamp = today();
-    await db.withTransactionAsync(async () => {
-        const res = await db.runAsync(
-            `INSERT INTO purchase_orders
+  const db = await open();
+  const stamp = today();
+  await db.withTransactionAsync(async () => {
+    const res = await db.runAsync(
+      `INSERT INTO purchase_orders
           (supplier_id, purchaseorder_date, payment_method, expected_date, delivery_instructions, supplier_invoicenumber, total, status, created_at, updated_at)
          VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
-            po.supplierId ? Number(po.supplierId) : null,
-            po.date,
-            po.paymentMethod,
-            po.expectedDate || null,
-            "",
-            po.invoiceNumber || null,
-            po.total,
-            "pending",
-            stamp,
-            stamp,
-        );
-        const poId = res.lastInsertRowId;
-        for (const it of po.items) {
-            await db.runAsync(
-                `INSERT INTO purchase_order_item
+      po.supplierId ? Number(po.supplierId) : null,
+      po.date,
+      po.paymentMethod,
+      po.expectedDate || null,
+      "",
+      po.invoiceNumber || null,
+      po.total,
+      "pending",
+      stamp,
+      stamp,
+    );
+    const poId = res.lastInsertRowId;
+    for (const it of po.items) {
+      await db.runAsync(
+        `INSERT INTO purchase_order_item
               (purchase_order_id, product_id, product_name, measurement, quantity, unit_cost, total_cost, created_at, updated_at)
              VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`,
-                poId,
-                it.productId ? Number(it.productId) : null,
-                it.name,
-                it.unit,
-                it.qty,
-                it.unitCost,
-                it.qty * it.unitCost,
-                stamp,
-                stamp,
-            );
-        }
-    });
+        poId,
+        it.productId ? Number(it.productId) : null,
+        it.name,
+        it.unit,
+        it.qty,
+        it.unitCost,
+        it.qty * it.unitCost,
+        stamp,
+        stamp,
+      );
+    }
+  });
 }
 
 export async function deletePurchaseOrder(id: string): Promise<void> {
-    const db = await open();
-    // purchase_order_item rows are removed by the ON DELETE CASCADE foreign key.
-    await db.runAsync("DELETE FROM purchase_orders WHERE id = ?", Number(id));
+  const db = await open();
+  // purchase_order_item rows are removed by the ON DELETE CASCADE foreign key.
+  await db.runAsync("DELETE FROM purchase_orders WHERE id = ?", Number(id));
 }
 
 // ---- Users / authentication ----
@@ -873,147 +898,147 @@ export async function deletePurchaseOrder(id: string): Promise<void> {
 // cashiers; both email and phone are uniquely indexed when present.
 
 const mapUser = (r: any): AppUser => ({
-    id: String(r.id),
-    name: r.name,
-    email: r.email ?? null,
-    phone: r.phone ?? null,
-    role: r.role as UserRole,
-    active: !!r.active,
+  id: String(r.id),
+  name: r.name,
+  email: r.email ?? null,
+  phone: r.phone ?? null,
+  role: r.role as UserRole,
+  active: !!r.active,
 });
 
 const normEmail = (email?: string | null): string | null => {
-    const v = (email ?? "").trim().toLowerCase();
-    return v ? v : null;
+  const v = (email ?? "").trim().toLowerCase();
+  return v ? v : null;
 };
 const normPhone = (phone?: string | null): string | null => {
-    const v = (phone ?? "").trim();
-    return v ? v : null;
+  const v = (phone ?? "").trim();
+  return v ? v : null;
 };
 
 export async function getUsers(): Promise<AppUser[]> {
-    const db = await open();
-    const rows = await db.getAllAsync<any>(
-        "SELECT id, name, email, phone, role, active FROM users ORDER BY id ASC",
-    );
-    return rows.map(mapUser);
+  const db = await open();
+  const rows = await db.getAllAsync<any>(
+    "SELECT id, name, email, phone, role, active FROM users ORDER BY id ASC",
+  );
+  return rows.map(mapUser);
 }
 
 export type NewUser = {
-    name: string;
-    email?: string | null;
-    phone?: string | null;
-    secret: string; // password for admin/manager, passcode for cashier
-    role: UserRole;
-    active?: boolean;
+  name: string;
+  email?: string | null;
+  phone?: string | null;
+  secret: string; // password for admin/manager, passcode for cashier
+  role: UserRole;
+  active?: boolean;
 };
 
 export async function createUser(u: NewUser): Promise<void> {
-    const db = await open();
-    const hashed = await hashPassword(u.secret);
-    // UNIQUE indexes on email/phone surface a constraint error the caller can
-    // translate into a friendly message.
-    await db.runAsync(
-        `INSERT INTO users (name, email, phone, password, role, active, created_at, updated_at)
+  const db = await open();
+  const hashed = await hashPassword(u.secret);
+  // UNIQUE indexes on email/phone surface a constraint error the caller can
+  // translate into a friendly message.
+  await db.runAsync(
+    `INSERT INTO users (name, email, phone, password, role, active, created_at, updated_at)
      VALUES (?, ?, ?, ?, ?, ?, ?, ?)`,
-        u.name,
-        normEmail(u.email),
-        normPhone(u.phone),
-        hashed,
-        u.role,
-        u.active === false ? 0 : 1,
-        today(),
-        today(),
-    );
+    u.name,
+    normEmail(u.email),
+    normPhone(u.phone),
+    hashed,
+    u.role,
+    u.active === false ? 0 : 1,
+    today(),
+    today(),
+  );
 }
 
 export type UserPatch = {
-    name: string;
-    email?: string | null;
-    phone?: string | null;
-    role: UserRole;
-    active: boolean;
-    secret?: string; // only updated when a non-empty value is supplied
+  name: string;
+  email?: string | null;
+  phone?: string | null;
+  role: UserRole;
+  active: boolean;
+  secret?: string; // only updated when a non-empty value is supplied
 };
 
 export async function updateUser(id: string, u: UserPatch): Promise<void> {
-    const db = await open();
-    const email = normEmail(u.email);
-    const phone = normPhone(u.phone);
-    if (u.secret && u.secret.trim()) {
-        const hashed = await hashPassword(u.secret);
-        await db.runAsync(
-            `UPDATE users SET name = ?, email = ?, phone = ?, role = ?, active = ?, password = ?, updated_at = ? WHERE id = ?`,
-            u.name,
-            email,
-            phone,
-            u.role,
-            u.active ? 1 : 0,
-            hashed,
-            today(),
-            Number(id),
-        );
-    } else {
-        await db.runAsync(
-            `UPDATE users SET name = ?, email = ?, phone = ?, role = ?, active = ?, updated_at = ? WHERE id = ?`,
-            u.name,
-            email,
-            phone,
-            u.role,
-            u.active ? 1 : 0,
-            today(),
-            Number(id),
-        );
-    }
+  const db = await open();
+  const email = normEmail(u.email);
+  const phone = normPhone(u.phone);
+  if (u.secret && u.secret.trim()) {
+    const hashed = await hashPassword(u.secret);
+    await db.runAsync(
+      `UPDATE users SET name = ?, email = ?, phone = ?, role = ?, active = ?, password = ?, updated_at = ? WHERE id = ?`,
+      u.name,
+      email,
+      phone,
+      u.role,
+      u.active ? 1 : 0,
+      hashed,
+      today(),
+      Number(id),
+    );
+  } else {
+    await db.runAsync(
+      `UPDATE users SET name = ?, email = ?, phone = ?, role = ?, active = ?, updated_at = ? WHERE id = ?`,
+      u.name,
+      email,
+      phone,
+      u.role,
+      u.active ? 1 : 0,
+      today(),
+      Number(id),
+    );
+  }
 }
 
 export async function deleteUser(id: string): Promise<void> {
-    const db = await open();
-    await db.runAsync("DELETE FROM users WHERE id = ?", Number(id));
+  const db = await open();
+  await db.runAsync("DELETE FROM users WHERE id = ?", Number(id));
 }
 
 export async function countAdmins(excludeId?: string): Promise<number> {
-    const db = await open();
-    const row = excludeId
-        ? await db.getFirstAsync<{ c: number }>(
-              "SELECT COUNT(*) as c FROM users WHERE role = 'admin' AND active = 1 AND id != ?",
-              Number(excludeId),
-          )
-        : await db.getFirstAsync<{ c: number }>(
-              "SELECT COUNT(*) as c FROM users WHERE role = 'admin' AND active = 1",
-          );
-    return row?.c ?? 0;
+  const db = await open();
+  const row = excludeId
+    ? await db.getFirstAsync<{ c: number }>(
+        "SELECT COUNT(*) as c FROM users WHERE role = 'admin' AND active = 1 AND id != ?",
+        Number(excludeId),
+      )
+    : await db.getFirstAsync<{ c: number }>(
+        "SELECT COUNT(*) as c FROM users WHERE role = 'admin' AND active = 1",
+      );
+  return row?.c ?? 0;
 }
 
 // Manager sign-in: email + password, scoped to the active shop. Global admins
 // (owners) authenticate against the meta store instead (see meta.authenticateOwner);
 // cashiers use phone + passcode below.
 export async function authenticateManager(
-    email: string,
-    password: string,
+  email: string,
+  password: string,
 ): Promise<AppUser | null> {
-    const db = await open();
-    const row = await db.getFirstAsync<any>(
-        "SELECT * FROM users WHERE email = ? AND role = 'manager'",
-        normEmail(email),
-    );
-    if (!row || !row.active) return null;
-    const ok = await verifyPassword(password, row.password);
-    return ok ? mapUser(row) : null;
+  const db = await open();
+  const row = await db.getFirstAsync<any>(
+    "SELECT * FROM users WHERE email = ? AND role = 'manager'",
+    normEmail(email),
+  );
+  if (!row || !row.active) return null;
+  const ok = await verifyPassword(password, row.password);
+  return ok ? mapUser(row) : null;
 }
 
 // Cashier sign-in: phone + numeric passcode. Only matches cashier accounts.
 export async function authenticateCashier(
-    phone: string,
-    passcode: string,
+  phone: string,
+  passcode: string,
 ): Promise<AppUser | null> {
-    const db = await open();
-    const row = await db.getFirstAsync<any>(
-        "SELECT * FROM users WHERE phone = ? AND role = 'cashier'",
-        normPhone(phone),
-    );
-    if (!row || !row.active) return null;
-    const ok = await verifyPassword(passcode, row.password);
-    return ok ? mapUser(row) : null;
+  const db = await open();
+  const row = await db.getFirstAsync<any>(
+    "SELECT * FROM users WHERE phone = ? AND role = 'cashier'",
+    normPhone(phone),
+  );
+  if (!row || !row.active) return null;
+  const ok = await verifyPassword(passcode, row.password);
+  return ok ? mapUser(row) : null;
 }
 
 // ---- Sales + Reports ----
@@ -1022,152 +1047,160 @@ export async function authenticateCashier(
 // opening (product.stock) + received via GRVs - sold via sales.
 
 export type SaleItemInput = {
-    productId: string;
-    name: string;
-    categoryId?: string | null;
-    qty: number;
-    unitPrice: number;
+  productId: string;
+  name: string;
+  categoryId?: string | null;
+  qty: number;
+  unitPrice: number;
 };
 export type SaleInput = {
-    subtotal: number;
-    tax: number;
-    total: number;
-    amountPaid: number;
-    change: number;
-    paymentMethod: string;
-    userId?: string | null;
-    userName?: string | null;
-    customerId?: string | null;
-    items: SaleItemInput[];
+  subtotal: number;
+  tax: number;
+  total: number;
+  amountPaid: number;
+  change: number;
+  paymentMethod: string;
+  userId?: string | null;
+  userName?: string | null;
+  customerId?: string | null;
+  items: SaleItemInput[];
 };
 
 // Persist a completed sale and its line items in one transaction. Returns the
 // new sale id (used as the receipt/invoice number).
 export async function recordSale(sale: SaleInput): Promise<number> {
-    const db = await open();
-    const stamp = now();
-    let saleId = 0;
-    await db.withTransactionAsync(async () => {
-        const res = await db.runAsync(
-            `INSERT INTO sales
+  const db = await open();
+  const stamp = now();
+  let saleId = 0;
+  await db.withTransactionAsync(async () => {
+    const res = await db.runAsync(
+      `INSERT INTO sales
           (subtotal, tax, total, amount_paid, change, payment_method, user_id, user_name, customer_id, created_at)
          VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
-            sale.subtotal,
-            sale.tax,
-            sale.total,
-            sale.amountPaid,
-            sale.change,
-            sale.paymentMethod,
-            sale.userId ? Number(sale.userId) : null,
-            sale.userName ?? null,
-            sale.customerId ? Number(sale.customerId) : null,
-            stamp,
-        );
-        saleId = res.lastInsertRowId;
-        for (const it of sale.items) {
-            await db.runAsync(
-                `INSERT INTO sale_items
+      sale.subtotal,
+      sale.tax,
+      sale.total,
+      sale.amountPaid,
+      sale.change,
+      sale.paymentMethod,
+      sale.userId ? Number(sale.userId) : null,
+      sale.userName ?? null,
+      sale.customerId ? Number(sale.customerId) : null,
+      stamp,
+    );
+    saleId = res.lastInsertRowId;
+    for (const it of sale.items) {
+      await db.runAsync(
+        `INSERT INTO sale_items
               (sale_id, product_id, product_name, category_id, quantity, unit_price, line_total)
              VALUES (?, ?, ?, ?, ?, ?, ?)`,
-                saleId,
-                it.productId ? Number(it.productId) : null,
-                it.name,
-                it.categoryId ? Number(it.categoryId) : null,
-                it.qty,
-                it.unitPrice,
-                it.qty * it.unitPrice,
-            );
-        }
-    });
-    return saleId;
+        saleId,
+        it.productId ? Number(it.productId) : null,
+        it.name,
+        it.categoryId ? Number(it.categoryId) : null,
+        it.qty,
+        it.unitPrice,
+        it.qty * it.unitPrice,
+      );
+    }
+  });
+  return saleId;
 }
 
-export type SaleLine = { name: string; qty: number; unitPrice: number; lineTotal: number };
+export type SaleLine = {
+  name: string;
+  qty: number;
+  unitPrice: number;
+  lineTotal: number;
+};
 export type SaleRecord = {
-    id: number;
-    subtotal: number;
-    tax: number;
-    total: number;
-    amountPaid: number;
-    change: number;
-    paymentMethod: string;
-    userName: string | null;
-    createdAt: string;
-    reversed: boolean;
-    reversedAt: string | null;
-    items: SaleLine[];
+  id: number;
+  subtotal: number;
+  tax: number;
+  total: number;
+  amountPaid: number;
+  change: number;
+  paymentMethod: string;
+  userName: string | null;
+  createdAt: string;
+  reversed: boolean;
+  reversedAt: string | null;
+  items: SaleLine[];
 };
 
 // List sales (newest first), optionally within an inclusive date range (yyyy-mm-dd).
 // Each record carries its line items. Reversed sales are still returned so the
 // Sales screen can show them flagged; totals/reports already exclude them.
-export async function getSales(from?: string, to?: string): Promise<SaleRecord[]> {
-    const db = await open();
-    const where = from && to ? `WHERE ${dayClause} BETWEEN ? AND ?` : '';
-    const params = from && to ? [from, to] : [];
-    const sales = await db.getAllAsync<any>(
-        `SELECT id, subtotal, tax, total, amount_paid, change, payment_method,
+export async function getSales(
+  from?: string,
+  to?: string,
+): Promise<SaleRecord[]> {
+  const db = await open();
+  const where = from && to ? `WHERE ${dayClause} BETWEEN ? AND ?` : "";
+  const params = from && to ? [from, to] : [];
+  const sales = await db.getAllAsync<any>(
+    `SELECT id, subtotal, tax, total, amount_paid, change, payment_method,
                 user_name, created_at, reversed, reversed_at
          FROM sales ${where} ORDER BY id DESC`,
-        ...params,
-    );
-    if (sales.length === 0) return [];
-    const ids = sales.map((s) => s.id);
-    const placeholders = ids.map(() => '?').join(',');
-    const items = await db.getAllAsync<any>(
-        `SELECT sale_id, product_name, quantity, unit_price, line_total
+    ...params,
+  );
+  if (sales.length === 0) return [];
+  const ids = sales.map((s) => s.id);
+  const placeholders = ids.map(() => "?").join(",");
+  const items = await db.getAllAsync<any>(
+    `SELECT sale_id, product_name, quantity, unit_price, line_total
          FROM sale_items WHERE sale_id IN (${placeholders})`,
-        ...ids,
-    );
-    const byId: Record<number, SaleLine[]> = {};
-    for (const it of items) {
-        (byId[it.sale_id] ||= []).push({
-            name: it.product_name,
-            qty: Number(it.quantity) || 0,
-            unitPrice: Number(it.unit_price) || 0,
-            lineTotal: Number(it.line_total) || 0,
-        });
-    }
-    return sales.map((s) => ({
-        id: s.id,
-        subtotal: Number(s.subtotal) || 0,
-        tax: Number(s.tax) || 0,
-        total: Number(s.total) || 0,
-        amountPaid: Number(s.amount_paid) || 0,
-        change: Number(s.change) || 0,
-        paymentMethod: s.payment_method,
-        userName: s.user_name ?? null,
-        createdAt: s.created_at,
-        reversed: !!s.reversed,
-        reversedAt: s.reversed_at ?? null,
-        items: byId[s.id] ?? [],
-    }));
+    ...ids,
+  );
+  const byId: Record<number, SaleLine[]> = {};
+  for (const it of items) {
+    (byId[it.sale_id] ||= []).push({
+      name: it.product_name,
+      qty: Number(it.quantity) || 0,
+      unitPrice: Number(it.unit_price) || 0,
+      lineTotal: Number(it.line_total) || 0,
+    });
+  }
+  return sales.map((s) => ({
+    id: s.id,
+    subtotal: Number(s.subtotal) || 0,
+    tax: Number(s.tax) || 0,
+    total: Number(s.total) || 0,
+    amountPaid: Number(s.amount_paid) || 0,
+    change: Number(s.change) || 0,
+    paymentMethod: s.payment_method,
+    userName: s.user_name ?? null,
+    createdAt: s.created_at,
+    reversed: !!s.reversed,
+    reversedAt: s.reversed_at ?? null,
+    items: byId[s.id] ?? [],
+  }));
 }
 
 // Reverse (void) a sale. It stays in the ledger flagged as reversed, so it drops
 // out of stock-sold totals (restoring available stock) and out of reports.
 export async function reverseSale(saleId: number): Promise<void> {
-    const db = await open();
-    await db.runAsync(
-        `UPDATE sales SET reversed = 1, reversed_at = ? WHERE id = ?`,
-        now(),
-        saleId,
-    );
+  const db = await open();
+  await db.runAsync(
+    `UPDATE sales SET reversed = 1, reversed_at = ? WHERE id = ?`,
+    now(),
+    saleId,
+  );
 }
 
 // Total quantity sold per product id (used to net down available stock).
 export async function getSoldQuantities(): Promise<Record<string, number>> {
-    const db = await open();
-    const rows = await db.getAllAsync<any>(
-        `SELECT si.product_id AS product_id, SUM(si.quantity) AS sold
+  const db = await open();
+  const rows = await db.getAllAsync<any>(
+    `SELECT si.product_id AS product_id, SUM(si.quantity) AS sold
          FROM sale_items si
          JOIN sales s ON s.id = si.sale_id
          WHERE si.product_id IS NOT NULL AND s.reversed = 0
          GROUP BY si.product_id`,
-    );
-    const map: Record<string, number> = {};
-    for (const r of rows) map[String(r.product_id)] = Number(r.sold) || 0;
-    return map;
+  );
+  const map: Record<string, number> = {};
+  for (const r of rows) map[String(r.product_id)] = Number(r.sold) || 0;
+  return map;
 }
 
 // ---- Manual stock adjustments (product list: Add Stock / Write Off) ----
@@ -1175,44 +1208,121 @@ export async function getSoldQuantities(): Promise<Record<string, number>> {
 // `stock_adjustments` for an audit trail. Add increases stock; write-off
 // decreases it (never below zero).
 
-export async function addStock(productId: string, quantity: number, note?: string): Promise<void> {
-    if (!(quantity > 0)) return;
-    const db = await open();
-    await db.withTransactionAsync(async () => {
-        await db.runAsync(
-            `INSERT INTO stock_adjustments (product_id, type, quantity, note, created_at)
+export async function addStock(
+  productId: string,
+  quantity: number,
+  note?: string,
+): Promise<void> {
+  if (!(quantity > 0)) return;
+  const db = await open();
+  await db.withTransactionAsync(async () => {
+    await db.runAsync(
+      `INSERT INTO stock_adjustments (product_id, type, quantity, note, created_at)
              VALUES (?, 'add', ?, ?, ?)`,
-            Number(productId),
-            quantity,
-            note ?? null,
-            now(),
-        );
-        await db.runAsync(
-            'UPDATE products SET stock = stock + ? WHERE id = ?',
-            quantity,
-            Number(productId),
-        );
-    });
+      Number(productId),
+      quantity,
+      note ?? null,
+      now(),
+    );
+    await db.runAsync(
+      "UPDATE products SET stock = stock + ? WHERE id = ?",
+      quantity,
+      Number(productId),
+    );
+  });
 }
 
-export async function writeOffStock(productId: string, quantity: number, note?: string): Promise<void> {
-    if (!(quantity > 0)) return;
-    const db = await open();
-    await db.withTransactionAsync(async () => {
-        await db.runAsync(
-            `INSERT INTO stock_adjustments (product_id, type, quantity, note, created_at)
+export async function writeOffStock(
+  productId: string,
+  quantity: number,
+  note?: string,
+): Promise<void> {
+  if (!(quantity > 0)) return;
+  const db = await open();
+  await db.withTransactionAsync(async () => {
+    await db.runAsync(
+      `INSERT INTO stock_adjustments (product_id, type, quantity, note, created_at)
              VALUES (?, 'writeoff', ?, ?, ?)`,
-            Number(productId),
-            quantity,
-            note ?? null,
-            now(),
-        );
-        await db.runAsync(
-            'UPDATE products SET stock = MAX(0, stock - ?) WHERE id = ?',
-            quantity,
-            Number(productId),
-        );
-    });
+      Number(productId),
+      quantity,
+      note ?? null,
+      now(),
+    );
+    await db.runAsync(
+      "UPDATE products SET stock = MAX(0, stock - ?) WHERE id = ?",
+      quantity,
+      Number(productId),
+    );
+  });
+}
+
+// ---- Sync screen helpers ----
+// Table names can't be bound as SQL parameters, so only the fixed list of
+// synced tables can be counted.
+export type CountableTable = SyncTable;
+
+export async function countRows(
+  tables: readonly CountableTable[],
+): Promise<Partial<Record<CountableTable, number>>> {
+  const db = await open();
+  const out: Partial<Record<CountableTable, number>> = {};
+  for (const t of tables) {
+    if (!SYNC_TABLES.includes(t)) continue;
+    const row = await db.getFirstAsync<{ c: number }>(
+      `SELECT COUNT(*) AS c FROM ${t}`,
+    );
+    out[t] = row?.c ?? 0;
+  }
+  return out;
+}
+
+// Changes per table still waiting to upload (and held for review).
+export async function getSyncOutboxCounts(): Promise<OutboxCounts> {
+  return getOutboxCounts(await open());
+}
+
+// The active shop's connection, for the sync engine.
+export function getActiveDb(): Promise<SQLite.SQLiteDatabase> {
+  return open();
+}
+
+// Run `fn` in a write transaction on a SEPARATE connection to the active shop
+// file. Its uncommitted writes (including the sync engine's "applying remote"
+// flag) are invisible to the app's main connection, so a sale recorded while
+// a download is being applied is still queued for upload. Web has a single
+// connection, so it falls back to a normal transaction there.
+//
+// `file` pins the shop the sync started on, so switching shops mid-sync can
+// never write one shop's downloaded rows into another shop's file.
+export async function withSyncWriteTxn(
+  fn: (txn: SQLite.SQLiteDatabase) => Promise<void>,
+  file: string = activeDbFile,
+): Promise<void> {
+  if (Platform.OS === "web") {
+    if (file !== activeDbFile) throw new Error("The shop changed during sync.");
+    const db = await open();
+    await db.withTransactionAsync(() => fn(db));
+    return;
+  }
+  const conn = await SQLite.openDatabaseAsync(file, {
+    useNewConnection: true,
+  });
+  try {
+    // Connection settings must be set before the transaction starts.
+    await conn.execAsync(
+      "PRAGMA foreign_keys = ON; PRAGMA busy_timeout = 5000;",
+    );
+    await conn.execAsync("BEGIN IMMEDIATE");
+    try {
+      await fn(conn);
+      await conn.execAsync("COMMIT");
+    } catch (e) {
+      await conn.execAsync("ROLLBACK");
+      throw e;
+    }
+  } finally {
+    await conn.closeAsync();
+  }
 }
 
 // ---- App settings (key/value) ----
@@ -1222,165 +1332,186 @@ export async function writeOffStock(productId: string, quantity: number, note?: 
 // keep working across shop switches.
 
 export async function getAppSettings(): Promise<Record<string, string>> {
-    return getMetaSettings();
+  return getMetaSettings();
 }
 
 export async function setAppSetting(key: string, value: string): Promise<void> {
-    return setMetaSetting(key, value);
+  return setMetaSetting(key, value);
 }
 
 // ---- Report queries ----
 
 export type ValuationRow = {
-    name: string;
-    sku: string;
-    qty: number;
-    cost: number;
-    price: number;
-    costValue: number;
-    retailValue: number;
+  name: string;
+  sku: string;
+  qty: number;
+  cost: number;
+  price: number;
+  costValue: number;
+  retailValue: number;
 };
 export type InventoryValuation = {
-    rows: ValuationRow[];
-    totalCost: number;
-    totalRetail: number;
+  rows: ValuationRow[];
+  totalCost: number;
+  totalRetail: number;
 };
 
 export async function getInventoryValuation(): Promise<InventoryValuation> {
-    const [products, levels, sold] = await Promise.all([
-        getProducts(),
-        getStockLevels(),
-        getSoldQuantities(),
-    ]);
-    const rows: ValuationRow[] = products.map((p) => {
-        const qty = p.stock + (levels[p.id]?.received ?? 0) - (sold[p.id] ?? 0);
-        return {
-            name: p.name,
-            sku: p.sku,
-            qty,
-            cost: p.cost,
-            price: p.price,
-            costValue: qty * p.cost,
-            retailValue: qty * p.price,
-        };
-    });
+  const [products, levels, sold] = await Promise.all([
+    getProducts(),
+    getStockLevels(),
+    getSoldQuantities(),
+  ]);
+  const rows: ValuationRow[] = products.map((p) => {
+    const qty = p.stock + (levels[p.id]?.received ?? 0) - (sold[p.id] ?? 0);
     return {
-        rows,
-        totalCost: rows.reduce((n, r) => n + r.costValue, 0),
-        totalRetail: rows.reduce((n, r) => n + r.retailValue, 0),
+      name: p.name,
+      sku: p.sku,
+      qty,
+      cost: p.cost,
+      price: p.price,
+      costValue: qty * p.cost,
+      retailValue: qty * p.price,
     };
+  });
+  return {
+    rows,
+    totalCost: rows.reduce((n, r) => n + r.costValue, 0),
+    totalRetail: rows.reduce((n, r) => n + r.retailValue, 0),
+  };
 }
 
 export type StockRow = {
-    name: string;
-    sku: string;
-    qty: number;
-    reorderLevel: number;
-    low: boolean;
+  name: string;
+  sku: string;
+  qty: number;
+  reorderLevel: number;
+  low: boolean;
 };
 
 export async function getStockReport(): Promise<StockRow[]> {
-    const [products, levels, sold] = await Promise.all([
-        getProducts(),
-        getStockLevels(),
-        getSoldQuantities(),
-    ]);
-    return products
-        .map((p) => {
-            const qty = p.stock + (levels[p.id]?.received ?? 0) - (sold[p.id] ?? 0);
-            return { name: p.name, sku: p.sku, qty, reorderLevel: p.reorderLevel, low: qty <= p.reorderLevel };
-        })
-        .sort((a, b) => Number(b.low) - Number(a.low) || a.qty - b.qty);
+  const [products, levels, sold] = await Promise.all([
+    getProducts(),
+    getStockLevels(),
+    getSoldQuantities(),
+  ]);
+  return products
+    .map((p) => {
+      const qty = p.stock + (levels[p.id]?.received ?? 0) - (sold[p.id] ?? 0);
+      return {
+        name: p.name,
+        sku: p.sku,
+        qty,
+        reorderLevel: p.reorderLevel,
+        low: qty <= p.reorderLevel,
+      };
+    })
+    .sort((a, b) => Number(b.low) - Number(a.low) || a.qty - b.qty);
 }
 
 // A day filter: created_at is a full ISO timestamp, so compare the date prefix.
-const dayClause = 'substr(created_at, 1, 10)';
+const dayClause = "substr(created_at, 1, 10)";
 
 export type SalesByProductRow = { name: string; qty: number; revenue: number };
 export async function getSalesByProduct(
-    from: string,
-    to: string,
-): Promise<{ rows: SalesByProductRow[]; totalQty: number; totalRevenue: number }> {
-    const db = await open();
-    const rows = await db.getAllAsync<any>(
-        `SELECT si.product_name AS name, SUM(si.quantity) AS qty, SUM(si.line_total) AS revenue
+  from: string,
+  to: string,
+): Promise<{
+  rows: SalesByProductRow[];
+  totalQty: number;
+  totalRevenue: number;
+}> {
+  const db = await open();
+  const rows = await db.getAllAsync<any>(
+    `SELECT si.product_name AS name, SUM(si.quantity) AS qty, SUM(si.line_total) AS revenue
          FROM sale_items si
          JOIN sales s ON s.id = si.sale_id
          WHERE substr(s.created_at, 1, 10) BETWEEN ? AND ? AND s.reversed = 0
          GROUP BY si.product_name
          ORDER BY revenue DESC`,
-        from,
-        to,
-    );
-    const mapped: SalesByProductRow[] = rows.map((r) => ({
-        name: r.name,
-        qty: Number(r.qty) || 0,
-        revenue: Number(r.revenue) || 0,
-    }));
-    return {
-        rows: mapped,
-        totalQty: mapped.reduce((n, r) => n + r.qty, 0),
-        totalRevenue: mapped.reduce((n, r) => n + r.revenue, 0),
-    };
+    from,
+    to,
+  );
+  const mapped: SalesByProductRow[] = rows.map((r) => ({
+    name: r.name,
+    qty: Number(r.qty) || 0,
+    revenue: Number(r.revenue) || 0,
+  }));
+  return {
+    rows: mapped,
+    totalQty: mapped.reduce((n, r) => n + r.qty, 0),
+    totalRevenue: mapped.reduce((n, r) => n + r.revenue, 0),
+  };
 }
 
 export type TaxReport = {
-    net: number;
-    tax: number;
-    gross: number;
-    transactions: number;
+  net: number;
+  tax: number;
+  gross: number;
+  transactions: number;
 };
-export async function getTaxReport(from: string, to: string): Promise<TaxReport> {
-    const db = await open();
-    const row = await db.getFirstAsync<any>(
-        `SELECT COALESCE(SUM(subtotal),0) AS net, COALESCE(SUM(tax),0) AS tax,
+export async function getTaxReport(
+  from: string,
+  to: string,
+): Promise<TaxReport> {
+  const db = await open();
+  const row = await db.getFirstAsync<any>(
+    `SELECT COALESCE(SUM(subtotal),0) AS net, COALESCE(SUM(tax),0) AS tax,
                 COALESCE(SUM(total),0) AS gross, COUNT(*) AS n
          FROM sales WHERE ${dayClause} BETWEEN ? AND ? AND reversed = 0`,
-        from,
-        to,
-    );
-    return {
-        net: Number(row?.net) || 0,
-        tax: Number(row?.tax) || 0,
-        gross: Number(row?.gross) || 0,
-        transactions: Number(row?.n) || 0,
-    };
+    from,
+    to,
+  );
+  return {
+    net: Number(row?.net) || 0,
+    tax: Number(row?.tax) || 0,
+    gross: Number(row?.gross) || 0,
+    transactions: Number(row?.n) || 0,
+  };
 }
 
 export type ZReport = {
-    date: string;
-    transactions: number;
-    net: number;
-    tax: number;
-    gross: number;
-    byPayment: { method: string; total: number; count: number }[];
-    byCashier: { name: string; total: number; count: number }[];
+  date: string;
+  transactions: number;
+  net: number;
+  tax: number;
+  gross: number;
+  byPayment: { method: string; total: number; count: number }[];
+  byCashier: { name: string; total: number; count: number }[];
 };
 export async function getZReport(date: string): Promise<ZReport> {
-    const db = await open();
-    const totals = await db.getFirstAsync<any>(
-        `SELECT COUNT(*) AS n, COALESCE(SUM(subtotal),0) AS net,
+  const db = await open();
+  const totals = await db.getFirstAsync<any>(
+    `SELECT COUNT(*) AS n, COALESCE(SUM(subtotal),0) AS net,
                 COALESCE(SUM(tax),0) AS tax, COALESCE(SUM(total),0) AS gross
          FROM sales WHERE ${dayClause} = ? AND reversed = 0`,
-        date,
-    );
-    const byPayment = await db.getAllAsync<any>(
-        `SELECT payment_method AS method, COALESCE(SUM(total),0) AS total, COUNT(*) AS count
+    date,
+  );
+  const byPayment = await db.getAllAsync<any>(
+    `SELECT payment_method AS method, COALESCE(SUM(total),0) AS total, COUNT(*) AS count
          FROM sales WHERE ${dayClause} = ? AND reversed = 0 GROUP BY payment_method`,
-        date,
-    );
-    const byCashier = await db.getAllAsync<any>(
-        `SELECT COALESCE(user_name,'Unknown') AS name, COALESCE(SUM(total),0) AS total, COUNT(*) AS count
+    date,
+  );
+  const byCashier = await db.getAllAsync<any>(
+    `SELECT COALESCE(user_name,'Unknown') AS name, COALESCE(SUM(total),0) AS total, COUNT(*) AS count
          FROM sales WHERE ${dayClause} = ? AND reversed = 0 GROUP BY user_name`,
-        date,
-    );
-    return {
-        date,
-        transactions: Number(totals?.n) || 0,
-        net: Number(totals?.net) || 0,
-        tax: Number(totals?.tax) || 0,
-        gross: Number(totals?.gross) || 0,
-        byPayment: byPayment.map((r) => ({ method: r.method, total: Number(r.total) || 0, count: Number(r.count) || 0 })),
-        byCashier: byCashier.map((r) => ({ name: r.name, total: Number(r.total) || 0, count: Number(r.count) || 0 })),
-    };
+    date,
+  );
+  return {
+    date,
+    transactions: Number(totals?.n) || 0,
+    net: Number(totals?.net) || 0,
+    tax: Number(totals?.tax) || 0,
+    gross: Number(totals?.gross) || 0,
+    byPayment: byPayment.map((r) => ({
+      method: r.method,
+      total: Number(r.total) || 0,
+      count: Number(r.count) || 0,
+    })),
+    byCashier: byCashier.map((r) => ({
+      name: r.name,
+      total: Number(r.total) || 0,
+      count: Number(r.count) || 0,
+    })),
+  };
 }

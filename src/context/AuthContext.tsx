@@ -2,6 +2,20 @@ import React, { createContext, useContext, useMemo, useState } from 'react';
 import * as db from '@/db/db';
 import * as meta from '@/db/meta';
 import type { AppUser, UserRole } from '@/data/mockData';
+import { linkCloudAccount } from '@/lib/sync';
+
+// The shop owner's login doubles as the online backup account. Linked in the
+// background so logging in is never slowed down or blocked by the internet;
+// if it fails (offline, say), it's tried again at the next login, and the Sync
+// screen offers to do it by hand.
+function linkOwnerInBackground(user: AppUser, email: string, password: string) {
+  if (user.role !== 'admin') return; // managers and cashiers never own the shop online
+  linkCloudAccount(email, password)
+    .then((r) => {
+      if (!r.ok) console.warn('Online backup not linked:', r.error);
+    })
+    .catch(() => {});
+}
 
 // Authentication for the multi-shop app.
 //   • Admins are global "owners" (meta store) — they sign in with email +
@@ -50,6 +64,7 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
             (await db.authenticateManager(email, password));
           if (!authed) return { ok: false, error: 'Invalid email or password.' };
           setUser(authed);
+          linkOwnerInBackground(authed, email, password);
           return { ok: true, user: authed };
         } catch (e) {
           console.error('Admin sign-in failed', e);
@@ -79,6 +94,7 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
         try {
           const created = await meta.registerOwner({ name: name.trim(), email, phone, password });
           setUser(created);
+          linkOwnerInBackground(created, email, password);
           return { ok: true, user: created };
         } catch (e: any) {
           const msg = String(e?.message ?? e);

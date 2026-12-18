@@ -29,6 +29,9 @@ export default function Printers() {
   const [connectingTo, setConnectingTo] = useState<string | null>(null);
 
   const available = isBluetoothPrintingAvailable();
+  if (!available) {
+    console.log("bluetooth not available");
+  }
   const connected = printer.status === "connected" && !!printer.deviceId;
 
   const scan = async () => {

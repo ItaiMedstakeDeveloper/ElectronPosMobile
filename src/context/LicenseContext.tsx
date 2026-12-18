@@ -33,6 +33,11 @@ const RECHECK_INTERVAL_MS = 15 * 60 * 1000;
 // fewer) left. The reminder fires at most once per calendar day.
 const EXPIRY_WARN_DAYS = 3;
 
+// Development-only licence bypass, for testing without a key. Needs
+// EXPO_PUBLIC_SKIP_LICENSE=1 in .env AND a development build: `__DEV__` is
+// false in release builds, so a shipped app always enforces the licence.
+const DEV_SKIP_LICENSE = __DEV__ && process.env.EXPO_PUBLIC_SKIP_LICENSE === '1';
+
 function messageFor(check: LicenseCheck): string {
   switch (check.status) {
     case 'expired':
@@ -128,6 +133,13 @@ export function LicenseProvider({ children }: { children: React.ReactNode }) {
     const id = await getDeviceId();
     if (!mountedRef.current) return;
     setDeviceId(id);
+    if (DEV_SKIP_LICENSE) {
+      setStatus('active');
+      setExpiresAt(null);
+      setDaysLeft(null);
+      setCustomer('Development (licence skipped)');
+      return;
+    }
     let token = '';
     try {
       const settings = await db.getAppSettings();

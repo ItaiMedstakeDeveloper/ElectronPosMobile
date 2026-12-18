@@ -66,6 +66,7 @@ export default function GRV() {
 
   const submitNewSupplier = () => {
     const name = supplierForm.name.trim();
+    console.log("submitNewSupplier", name);
     if (!name) return notify("Please enter a supplier name.");
     const existing = suppliers.items.find(
       (sp) => sp.name.trim().toLowerCase() === name.toLowerCase(),

@@ -1,5 +1,5 @@
 import React, { useCallback, useEffect, useRef, useState } from "react";
-import { useFocusEffect } from "expo-router";
+import { useFocusEffect, useRouter } from "expo-router";
 import {
   View,
   Text,
@@ -13,6 +13,7 @@ import { Screen, Card } from "@/components/ui";
 import { Button, TextField } from "@/components/ui";
 import { colors, spacing, radius, shadow, currency } from "@/theme";
 import { useData } from "@/context/DataContext";
+import { useSyncState, refreshSyncState } from "@/lib/sync";
 
 export default function Dashboard() {
   const { width } = useWindowDimensions();
@@ -105,7 +106,11 @@ export default function Dashboard() {
 
   return (
     <View style={{ flex: 1 }}>
-      <Screen title="Dashboard" subtitle="Overview of your point of sale">
+      <Screen
+        title="Dashboard"
+        subtitle="Overview of your point of sale"
+        action={<SyncButton />}
+      >
         {/* Currency switch */}
         <Text style={s.sectionTitle}>Switch Currency</Text>
         <View style={s.currencyRow}>
@@ -204,12 +209,47 @@ export default function Dashboard() {
   );
 }
 
+// Header button that opens the Sync Data screen. The dot shows the sync state:
+// green = all synced, yellow = changes waiting, red = a failure, grey = cloud
+// sync not connected (or offline).
+function SyncButton() {
+  const router = useRouter();
+  const sync = useSyncState();
+  useFocusEffect(
+    useCallback(() => {
+      refreshSyncState();
+    }, []),
+  );
+
+  const states = Object.values(sync.categories);
+  const dot =
+    !sync.configured || sync.online === false
+      ? colors.textMuted
+      : states.some((c) => c.status === "error") || sync.needsReview.length > 0
+        ? colors.danger
+        : states.some((c) => c.status === "pending" || c.status === "syncing")
+          ? colors.accent
+          : colors.success;
+
+  return (
+    <Pressable
+      onPress={() => router.push("/sync" as any)}
+      accessibilityLabel="Open Sync Data"
+      style={({ pressed }) => [s.syncBtn, pressed && { opacity: 0.85 }]}
+    >
+      <Ionicons name="sync-outline" size={18} color={colors.primary} />
+      <Text style={s.syncBtnText}>Sync</Text>
+      <View style={[s.syncDot, { backgroundColor: dot }]} />
+    </Pressable>
+  );
+}
+
 // Floating WhatsApp button: opens a chat to support prefilled with "Hi".
 // Tries the WhatsApp app scheme first, then falls back to the wa.me web link
 // (which opens WhatsApp if installed, or a browser page otherwise).
 function WhatsAppFab() {
   const PHONE = "263771255849";
-  const MESSAGE = "Hi";
+  const MESSAGE = "Hi there i would like some help";
   const openWhatsApp = async () => {
     const appUrl = `whatsapp://send?phone=${PHONE}&text=${encodeURIComponent(MESSAGE)}`;
     const webUrl = `https://wa.me/${PHONE}?text=${encodeURIComponent(MESSAGE)}`;
@@ -273,6 +313,17 @@ function CurrencyCard({
 
 const s = StyleSheet.create({
   grid: { flexDirection: "row", flexWrap: "wrap" },
+  syncBtn: {
+    flexDirection: "row",
+    alignItems: "center",
+    gap: 6,
+    paddingHorizontal: 14,
+    height: 40,
+    borderRadius: 20,
+    backgroundColor: colors.primarySoft,
+  },
+  syncBtnText: { fontSize: 14, fontWeight: "700", color: colors.primary },
+  syncDot: { width: 8, height: 8, borderRadius: 4 },
   fab: {
     position: "absolute",
     right: spacing.lg,

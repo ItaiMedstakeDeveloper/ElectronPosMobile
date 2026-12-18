@@ -8,6 +8,7 @@ import React, {
 import * as meta from "@/db/meta";
 import * as db from "@/db/db";
 import type { Shop } from "@/db/meta";
+import { pauseSync } from "@/lib/sync";
 
 // Owns the multi-shop layer: the list of shops, which one is active, and the
 // actions to create / switch / set-default / delete. It initialises the meta
@@ -87,8 +88,11 @@ export function ShopProvider({ children }: { children: React.ReactNode }) {
         if (!shop || id === activeShopId) return;
         setSwitching(true);
         try {
-            await meta.setActiveShop(id);
-            db.setActiveDbFile(shop.dbFile);
+            // Let a running cloud sync finish on the old shop first.
+            await pauseSync(async () => {
+                await meta.setActiveShop(id);
+                db.setActiveDbFile(shop.dbFile);
+            });
             // Changing the id remounts the data providers (keyed in the root
             // layout), which re-inits the DB and reloads everything.
             setActiveShopId(id);
@@ -103,10 +107,13 @@ export function ShopProvider({ children }: { children: React.ReactNode }) {
         phone?: string;
     }) => {
         const shop = await meta.createShop(input);
-        // A newly created shop becomes the default and the active shop.
+        // A newly created shop becomes the default and the active shop (after
+        // any running cloud sync has finished on the old one).
         await meta.setDefaultShop(shop.id);
-        await meta.setActiveShop(shop.id);
-        db.setActiveDbFile(shop.dbFile);
+        await pauseSync(async () => {
+            await meta.setActiveShop(shop.id);
+            db.setActiveDbFile(shop.dbFile);
+        });
         await refresh();
         setActiveShopId(shop.id); // remount -> initDb seeds the new file
         return shop;

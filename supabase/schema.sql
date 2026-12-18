@@ -1,0 +1,330 @@
+-- ElectronPOS cloud database — Supabase schema (v2: real tables).
+-- Paste into Supabase → SQL Editor → New query → Run. Safe to run again.
+--
+-- Supabase is the shop's main database; each till keeps a copy in SQLite so it
+-- still works offline. Every till change is uploaded row by row into the
+-- matching table below, and tills download each other's changes from here.
+--
+-- Every synced table has the till's columns (camelCase names become
+-- snake_case: categoryId → category_id), plus:
+--   sync_id            the row's id, the same on every till and here
+--   shop_id            which shop the row belongs to
+--   deleted            true once deleted on a till (rows are never removed)
+--   device_id          which till changed it last
+--   change_seq         a number that goes up on every change, so a till can
+--                      download "everything after the last number I saw"
+--   server_updated_at  when it last changed, by the server's clock
+-- References between tables (a sale line's sale, a product's category) hold
+-- the parent's sync_id.
+--
+-- sync_history keeps every version of every row, so anything changed or
+-- deleted by mistake can be recovered.
+--
+-- Row Level Security: an account only sees and changes the shops it owns.
+
+-- ---------------------------------------------------------------- shops
+create table if not exists public.shops (
+  id          uuid primary key,                    -- the shop's sync_id on the till
+  owner_id    uuid not null default auth.uid()
+              references auth.users (id) on delete cascade,
+  name        text not null,
+  created_at  timestamptz not null default now(),
+  updated_at  timestamptz not null default now()
+);
+
+alter table public.shops enable row level security;
+
+drop policy if exists "Owners read their shops" on public.shops;
+create policy "Owners read their shops" on public.shops
+  for select to authenticated
+  using (owner_id = (select auth.uid()));
+
+drop policy if exists "Owners create their shops" on public.shops;
+create policy "Owners create their shops" on public.shops
+  for insert to authenticated
+  with check (owner_id = (select auth.uid()));
+
+drop policy if exists "Owners update their shops" on public.shops;
+create policy "Owners update their shops" on public.shops
+  for update to authenticated
+  using (owner_id = (select auth.uid()))
+  with check (owner_id = (select auth.uid()));
+
+grant select, insert, update on public.shops to authenticated;
+
+-- Does the signed-in account own this shop? Used by every table's policies.
+create or replace function public.owns_shop(p_shop uuid)
+returns boolean
+language sql
+stable
+security definer
+set search_path = ''
+as $$
+  select exists (
+    select 1 from public.shops s
+    where s.id = p_shop and s.owner_id = (select auth.uid())
+  );
+$$;
+revoke all on function public.owns_shop(uuid) from public, anon;
+grant execute on function public.owns_shop(uuid) to authenticated;
+
+-- ------------------------------------------------- remove the v1 design
+drop table if exists public.sync_rows;
+drop function if exists public.sync_rows_touch();
+drop sequence if exists public.sync_rows_seq;
+
+-- ---------------------------------------------------------------- tables
+-- Columns mirror the till's SQLite tables (src/db/db.ts). Dates stay as the
+-- text the till wrote, so they come back exactly as they went up.
+
+create table if not exists public.categories (
+  sync_id     uuid primary key,
+  shop_id     uuid not null references public.shops (id) on delete cascade,
+  name        text not null,
+  created_at  text not null
+);
+
+create table if not exists public.products (
+  sync_id        uuid primary key,
+  shop_id        uuid not null references public.shops (id) on delete cascade,
+  name           text not null,
+  sku            text not null,
+  category_id    uuid not null references public.categories (sync_id),
+  description    text not null default '',
+  cost           numeric not null default 0,
+  price          numeric not null default 0,
+  unit           text not null default 'Each',
+  tax_group      text not null default '15%',
+  stock          numeric not null default 0,
+  reorder_level  numeric not null default 0
+);
+
+create table if not exists public.customers (
+  sync_id               uuid primary key,
+  shop_id               uuid not null references public.shops (id) on delete cascade,
+  customer_name         text not null,
+  code                  text not null default '',
+  customer_tinnumber    text not null default '',
+  customer_vatnumber    text not null default '',
+  customer_address      text not null default '',
+  customer_phonenumber  text not null default '',
+  customer_status       text not null default 'Active',
+  created_at            text,
+  updated_at            text
+);
+
+create table if not exists public.suppliers (
+  sync_id                       uuid primary key,
+  shop_id                       uuid not null references public.shops (id) on delete cascade,
+  supplier_name                 text not null,
+  supplier_tinnumber            text not null default '',
+  supplier_vatnumber            text not null default '',
+  supplier_address              text not null default '',
+  supplier_phonenumber          text not null default '',
+  supplier_contactperson        text not null default '',
+  supplier_contactpersonnumber  text not null default '',
+  type                          text not null default 'NA',
+  created_at                    text,
+  updated_at                    text
+);
+
+create table if not exists public.purchase_orders (
+  sync_id                 uuid primary key,
+  shop_id                 uuid not null references public.shops (id) on delete cascade,
+  supplier_id             uuid references public.suppliers (sync_id),
+  purchaseorder_date      text not null,
+  payment_method          text not null default 'Credit',
+  expected_date           text,
+  delivery_instructions   text,
+  supplier_invoicenumber  text,
+  total                   numeric not null default 0,
+  status                  text not null default 'pending',
+  created_at              text,
+  updated_at              text
+);
+
+create table if not exists public.purchase_order_item (
+  sync_id            uuid primary key,
+  shop_id            uuid not null references public.shops (id) on delete cascade,
+  purchase_order_id  uuid not null references public.purchase_orders (sync_id),
+  product_id         uuid references public.products (sync_id),
+  product_name       text not null,
+  measurement        text not null default 'Each',
+  quantity           numeric not null default 0,
+  unit_cost          numeric not null default 0,
+  total_cost         numeric not null default 0,
+  created_at         text,
+  updated_at         text
+);
+
+create table if not exists public.g_r_v_s (
+  sync_id                 uuid primary key,
+  shop_id                 uuid not null references public.shops (id) on delete cascade,
+  supplier_id             uuid references public.suppliers (sync_id),
+  purchase_order_id       uuid references public.purchase_orders (sync_id),
+  grn_date                text not null,
+  payment_method          text not null default 'Credit',
+  total                   text not null default '0',
+  supplier_invoicenumber  text not null default '',
+  status                  text not null default 'published',
+  created_at              text,
+  updated_at              text
+);
+
+create table if not exists public.stocks (
+  sync_id       uuid primary key,
+  shop_id       uuid not null references public.shops (id) on delete cascade,
+  grv_id        uuid not null references public.g_r_v_s (sync_id),
+  product_id    uuid references public.products (sync_id),
+  product_name  text not null,
+  measurement   text not null default 'Each',
+  quantity      numeric not null default 0,
+  unit_cost     numeric not null default 0,
+  total_cost    numeric not null default 0,
+  created_at    text,
+  updated_at    text
+);
+
+create table if not exists public.sales (
+  sync_id         uuid primary key,
+  shop_id         uuid not null references public.shops (id) on delete cascade,
+  subtotal        numeric not null default 0,
+  tax             numeric not null default 0,
+  total           numeric not null default 0,
+  amount_paid     numeric not null default 0,
+  change          numeric not null default 0,
+  payment_method  text not null default 'Cash',
+  user_name       text,
+  customer_id     uuid references public.customers (sync_id),
+  created_at      text not null,
+  reversed        integer not null default 0,
+  reversed_at     text
+);
+
+create table if not exists public.sale_items (
+  sync_id       uuid primary key,
+  shop_id       uuid not null references public.shops (id) on delete cascade,
+  sale_id       uuid not null references public.sales (sync_id),
+  product_id    uuid references public.products (sync_id),
+  product_name  text not null,
+  category_id   uuid references public.categories (sync_id),
+  quantity      numeric not null default 0,
+  unit_price    numeric not null default 0,
+  line_total    numeric not null default 0
+);
+
+create table if not exists public.stock_adjustments (
+  sync_id     uuid primary key,
+  shop_id     uuid not null references public.shops (id) on delete cascade,
+  product_id  uuid not null references public.products (sync_id),
+  type        text not null,          -- 'add' (received) | 'writeoff'
+  quantity    numeric not null,       -- always positive
+  note        text,
+  created_at  text
+);
+
+-- ---------------------------------------------------------------- history
+create table if not exists public.sync_history (
+  id          bigserial primary key,
+  shop_id     uuid not null references public.shops (id) on delete cascade,
+  table_name  text not null,
+  sync_id     uuid not null,
+  op          text not null,          -- 'insert' | 'update' | 'delete'
+  row_data    jsonb not null,         -- the whole row as it was after the change
+  device_id   text,
+  changed_at  timestamptz not null default now()
+);
+
+create index if not exists sync_history_row_idx
+  on public.sync_history (shop_id, table_name, sync_id, changed_at);
+
+alter table public.sync_history enable row level security;
+
+drop policy if exists "Owners read their history" on public.sync_history;
+create policy "Owners read their history" on public.sync_history
+  for select to authenticated
+  using (public.owns_shop(shop_id));
+
+-- Read-only for the app: history is only ever written by the trigger below.
+grant select on public.sync_history to authenticated;
+
+-- -------------------------------------------------------------- triggers
+create sequence if not exists public.sync_change_seq;
+grant usage on sequence public.sync_change_seq to authenticated;
+
+-- Every write gets a fresh change number and the server's clock, and a row
+-- can't be moved to another shop.
+create or replace function public.sync_touch()
+returns trigger
+language plpgsql
+set search_path = ''
+as $$
+begin
+  new.change_seq := nextval('public.sync_change_seq');
+  new.server_updated_at := now();
+  if tg_op = 'UPDATE' then
+    new.shop_id := old.shop_id;
+  end if;
+  return new;
+end;
+$$;
+
+-- Keep a copy of every version in sync_history.
+create or replace function public.sync_record_history()
+returns trigger
+language plpgsql
+security definer
+set search_path = ''
+as $$
+begin
+  insert into public.sync_history (shop_id, table_name, sync_id, op, row_data, device_id)
+  values (
+    new.shop_id,
+    tg_table_name,
+    new.sync_id,
+    case
+      when tg_op = 'INSERT' then 'insert'
+      when new.deleted and not old.deleted then 'delete'
+      else 'update'
+    end,
+    to_jsonb(new),
+    new.device_id
+  );
+  return null;
+end;
+$$;
+
+-- ------------------------------------------- shared setup for every table
+do $$
+declare
+  t text;
+begin
+  foreach t in array array[
+    'categories', 'products', 'customers', 'suppliers', 'purchase_orders',
+    'purchase_order_item', 'g_r_v_s', 'stocks', 'sales', 'sale_items',
+    'stock_adjustments'
+  ] loop
+    execute format('alter table public.%I add column if not exists deleted boolean not null default false', t);
+    execute format('alter table public.%I add column if not exists device_id text', t);
+    execute format('alter table public.%I add column if not exists change_seq bigint not null default nextval(%L)', t, 'public.sync_change_seq');
+    execute format('alter table public.%I add column if not exists server_updated_at timestamptz not null default now()', t);
+    execute format('create index if not exists %I on public.%I (shop_id, change_seq)', t || '_shop_seq_idx', t);
+
+    execute format('drop trigger if exists sync_touch on public.%I', t);
+    execute format('create trigger sync_touch before insert or update on public.%I for each row execute function public.sync_touch()', t);
+    execute format('drop trigger if exists sync_history on public.%I', t);
+    execute format('create trigger sync_history after insert or update on public.%I for each row execute function public.sync_record_history()', t);
+
+    execute format('alter table public.%I enable row level security', t);
+    execute format('drop policy if exists "Owners read" on public.%I', t);
+    execute format('create policy "Owners read" on public.%I for select to authenticated using (public.owns_shop(shop_id))', t);
+    execute format('drop policy if exists "Owners add" on public.%I', t);
+    execute format('create policy "Owners add" on public.%I for insert to authenticated with check (public.owns_shop(shop_id))', t);
+    execute format('drop policy if exists "Owners change" on public.%I', t);
+    execute format('create policy "Owners change" on public.%I for update to authenticated using (public.owns_shop(shop_id)) with check (public.owns_shop(shop_id))', t);
+
+    -- No delete: deletions arrive as deleted = true and rows are kept.
+    execute format('grant select, insert, update on public.%I to authenticated', t);
+  end loop;
+end;
+$$;

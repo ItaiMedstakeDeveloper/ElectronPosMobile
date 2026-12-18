@@ -18,6 +18,10 @@ expo-env.d.ts
 # Licence signing keys — NEVER commit the private key
 scripts/license/keys/
 
+# Local environment (Supabase URL + key)
+.env
+.env.local
+
 # Metro
 .metro-health-check*
 

@@ -1,6 +1,7 @@
 import * as SQLite from "expo-sqlite";
 import { hashPassword, verifyPassword } from "@/lib/hash";
 import type { AppUser } from "@/data/mockData";
+import { UUID_SQL } from "@/db/syncSchema";
 
 // Global "meta" store, shared by every shop on the device. Multi-shop support
 // keeps all domain data (products, sales, staff, …) in a SEPARATE SQLite file
@@ -55,6 +56,7 @@ export type Shop = {
   dbFile: string;
   isDefault: boolean;
   createdAt: string;
+  syncId: string | null; // the shop's id in the cloud
 };
 
 const mapShop = (r: any): Shop => ({
@@ -65,6 +67,7 @@ const mapShop = (r: any): Shop => ({
   dbFile: r.db_file,
   isDefault: !!r.is_default,
   createdAt: r.created_at,
+  syncId: r.sync_id ?? null,
 });
 
 // ---- Initialisation + migration ----
@@ -100,6 +103,21 @@ export async function initMeta(): Promise<void> {
   `);
   await migrateFromLegacy(db);
   await ensureSeedOwner(db);
+  await ensureShopSyncIds(db);
+}
+
+// Every shop gets a UUID that identifies it in the cloud (its integer id is
+// only unique on this device). Rows uploaded from a shop's file are tagged with
+// it.
+async function ensureShopSyncIds(db: SQLite.SQLiteDatabase): Promise<void> {
+  const cols = await db.getAllAsync<{ name: string }>("PRAGMA table_info(shops)");
+  if (!cols.some((c) => c.name === "sync_id")) {
+    await db.execAsync("ALTER TABLE shops ADD COLUMN sync_id TEXT");
+  }
+  await db.execAsync(`
+    UPDATE shops SET sync_id = ${UUID_SQL} WHERE sync_id IS NULL;
+    CREATE UNIQUE INDEX IF NOT EXISTS idx_shops_sync_id ON shops(sync_id);
+  `);
 }
 
 // First run of the multi-shop build: register the existing single-shop database
@@ -206,7 +224,6 @@ export async function setMetaSetting(
     `INSERT INTO meta_settings (key, value) VALUES (?, ?)
          ON CONFLICT(key) DO UPDATE SET value = excluded.value`,
     key,
-    value,
   );
 }
 
@@ -266,7 +283,11 @@ export async function createShop(input: {
   );
   const id = res.lastInsertRowId;
   const file = `shop_${id}.db`;
-  await db.runAsync("UPDATE shops SET db_file = ? WHERE id = ?", file, id);
+  await db.runAsync(
+    `UPDATE shops SET db_file = ?, sync_id = COALESCE(sync_id, ${UUID_SQL}) WHERE id = ?`,
+    file,
+    id,
+  );
   return (await getShop(String(id)))!;
 }
 

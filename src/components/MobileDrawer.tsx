@@ -12,7 +12,8 @@ import { useRouter } from "expo-router";
 import { SafeAreaView } from "react-native-safe-area-context";
 import { colors, spacing, radius } from "@/theme";
 import { NavMenu } from "@/components/NavMenu";
-import { ShopSwitcher } from "@/components/ShopSwitcher";
+// Single-shop mode for now: shop switching is hidden. Uncomment to bring it back.
+// import { ShopSwitcher } from "@/components/ShopSwitcher";
 import { useAuth, roleLabel } from "@/context/AuthContext";
 
 const PANEL_WIDTH = 288;
@@ -73,7 +74,7 @@ export function MobileDrawer({
             </Pressable>
           </View>
 
-          <ShopSwitcher />
+          {/* <ShopSwitcher /> */}
 
           <ScrollView style={s.nav} showsVerticalScrollIndicator={false}>
             <NavMenu dark onNavigate={onClose} />

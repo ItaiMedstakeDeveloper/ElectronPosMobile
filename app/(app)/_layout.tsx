@@ -9,6 +9,7 @@ import { BREAKPOINT_WIDE, colors } from "@/theme";
 import { useAuth } from "@/context/AuthContext";
 import { useLicense } from "@/context/LicenseContext";
 import { canAccess, homeFor } from "@/navigation";
+import { startAutoSync } from "@/lib/sync";
 
 // Chrome for the authenticated POS. Wide screens get the persistent side rail;
 // narrow (mobile) screens get the bottom tab bar plus a slide-out drawer.
@@ -27,6 +28,9 @@ export default function AppLayout() {
   useEffect(() => {
     if (wide) setDrawerOpen(false);
   }, [wide]);
+
+  // Cloud sync runs on its own while anyone is logged in (see startAutoSync).
+  useEffect(() => startAutoSync(), []);
 
   // Guard: no session -> back to the sign-in screen.
   if (!role) return <Redirect href="/" />;

@@ -9,6 +9,7 @@ import React, {
 import * as seed from "@/data/mockData";
 import * as db from "@/db/db";
 import { initNotifications, notifyLowStock } from "@/lib/notifications";
+import { onRemoteChanges, kickSync } from "@/lib/sync";
 import { setCurrencyConfig, type CurrencyCode } from "@/theme";
 import type {
     Category,
@@ -161,9 +162,29 @@ export function DataProvider({ children }: { children: React.ReactNode }) {
         setGrvz(await db.getGRVs());
         await reloadStock();
     };
+
+    // A cloud sync wrote other devices' changes into SQLite: re-read everything
+    // that's held in memory so the screens show them.
+    useEffect(
+        () =>
+            onRemoteChanges(() => {
+                if (backend.current !== "sqlite") return;
+                Promise.all([
+                    reloadCats(),
+                    reloadProds(),
+                    reloadCusts(),
+                    reloadSups(),
+                    reloadPos(),
+                    reloadGrvs(),
+                ]).catch(console.error);
+            }),
+        // eslint-disable-next-line react-hooks/exhaustive-deps
+        [],
+    );
     // Persist a checkout and refresh stock (sold quantity changes available qty).
     const recordSale = async (sale: db.SaleInput) => {
         const id = await db.recordSale(sale);
+        kickSync(); // upload the sale within seconds when online
         await reloadStock();
         return id;
     };

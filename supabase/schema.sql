@@ -1,4 +1,4 @@
--- ElectronPOS cloud database — Supabase schema (v2: real tables).
+-- ElectronPOS cloud database — Supabase schema (v3).
 -- Paste into Supabase → SQL Editor → New query → Run. Safe to run again.
 --
 -- Supabase is the shop's main database; each till keeps a copy in SQLite so it
@@ -11,9 +11,15 @@
 --   shop_id            which shop the row belongs to
 --   deleted            true once deleted on a till (rows are never removed)
 --   device_id          which till changed it last
---   change_seq         a number that goes up on every change, so a till can
---                      download "everything after the last number I saw"
+--   change_txid        the database transaction that last changed it
+--   change_seq         a number that goes up on every change
+--                      Tills download in (change_txid, change_seq) order,
+--                      "everything after the last pair I saw", through
+--                      sync_fetch(), which holds back rows that a transaction
+--                      still running could overtake.
 --   server_updated_at  when it last changed, by the server's clock
+-- A product's stock is changed only by sync_stock(): tills send their stock
+-- movements, so sales on two tills both count.
 -- References between tables (a sale line's sale, a product's category) hold
 -- the parent's sync_id.
 --
@@ -261,6 +267,7 @@ set search_path = ''
 as $$
 begin
   new.change_seq := nextval('public.sync_change_seq');
+  new.change_txid := pg_current_xact_id()::text::bigint;
   new.server_updated_at := now();
   if tg_op = 'UPDATE' then
     new.shop_id := old.shop_id;
@@ -308,7 +315,9 @@ begin
     execute format('alter table public.%I add column if not exists device_id text', t);
     execute format('alter table public.%I add column if not exists change_seq bigint not null default nextval(%L)', t, 'public.sync_change_seq');
     execute format('alter table public.%I add column if not exists server_updated_at timestamptz not null default now()', t);
+    execute format('alter table public.%I add column if not exists change_txid bigint not null default 0', t);
     execute format('create index if not exists %I on public.%I (shop_id, change_seq)', t || '_shop_seq_idx', t);
+    execute format('create index if not exists %I on public.%I (shop_id, change_txid, change_seq)', t || '_shop_txid_idx', t);
 
     execute format('drop trigger if exists sync_touch on public.%I', t);
     execute format('create trigger sync_touch before insert or update on public.%I for each row execute function public.sync_touch()', t);
@@ -328,3 +337,140 @@ begin
   end loop;
 end;
 $$;
+
+-- -------------------------------------------------------------- download
+-- Rows of one table after the till's (change_txid, change_seq) position.
+-- Only rows from transactions older than every transaction still running are
+-- returned: one still running can't commit a row before them, so a till that
+-- moves its position past them never misses one. Row Level Security applies
+-- (security invoker). p_skip_device leaves out the asking till's own changes.
+create or replace function public.sync_fetch(
+  p_table text,
+  p_shop uuid,
+  p_after_txid bigint,
+  p_after_seq bigint,
+  p_skip_device text,
+  p_limit integer
+)
+returns setof jsonb
+language plpgsql
+stable
+set search_path = ''
+as $$
+declare
+  horizon bigint := pg_snapshot_xmin(pg_current_snapshot())::text::bigint;
+begin
+  if p_table not in (
+    'categories', 'products', 'customers', 'suppliers', 'purchase_orders',
+    'purchase_order_item', 'g_r_v_s', 'stocks', 'sales', 'sale_items',
+    'stock_adjustments'
+  ) then
+    raise exception 'not a synced table: %', p_table using errcode = '42P01';
+  end if;
+  return query execute format(
+    'select to_jsonb(t) from public.%I t
+     where t.shop_id = $1
+       and t.change_txid < $2
+       and (t.change_txid > $3 or (t.change_txid = $3 and t.change_seq > $4))
+       and ($5::text is null or t.device_id is null or t.device_id <> $5)
+     order by t.change_txid, t.change_seq
+     limit $6',
+    p_table
+  ) using p_shop, horizon, p_after_txid, p_after_seq, p_skip_device, least(p_limit, 1000);
+end;
+$$;
+revoke all on function public.sync_fetch(text, uuid, bigint, bigint, text, integer) from public, anon;
+grant execute on function public.sync_fetch(text, uuid, bigint, bigint, text, integer) to authenticated;
+
+-- ----------------------------------------------------------------- stock
+-- How much of each till's movement total has been applied, per product.
+-- `counter` is the till's stock key (a new one after a restore).
+create table if not exists public.sync_stock_totals (
+  product_id  uuid not null references public.products (sync_id) on delete cascade,
+  counter     text not null,
+  total       numeric not null default 0,
+  primary key (product_id, counter)
+);
+-- No policies: only sync_stock() below reads or writes it.
+alter table public.sync_stock_totals enable row level security;
+revoke all on public.sync_stock_totals from anon, authenticated;
+
+-- Stock only changes through sync_stock(). A till uploading a product it
+-- already has here can't overwrite another till's sales with an old number.
+create or replace function public.sync_keep_stock()
+returns trigger
+language plpgsql
+set search_path = ''
+as $$
+begin
+  if coalesce(current_setting('sync.stock_write', true), '') <> 'on' then
+    new.stock := old.stock;
+  end if;
+  return new;
+end;
+$$;
+drop trigger if exists sync_keep_stock on public.products;
+create trigger sync_keep_stock before update on public.products
+  for each row execute function public.sync_keep_stock();
+
+-- p_rows: [{ "sync_id", "total", "stock" }]. Normally adds the difference
+-- between each product's movement total and the last total received under
+-- p_counter (sending the same total twice changes nothing). With p_set, sets
+-- the stock outright (a shop's first upload to this project). Returns the
+-- products changed; ones not uploaded yet are skipped and sent again later.
+create or replace function public.sync_stock(
+  p_shop uuid,
+  p_counter text,
+  p_rows jsonb,
+  p_set boolean
+)
+returns setof uuid
+language plpgsql
+security definer
+set search_path = ''
+as $$
+declare
+  r record;
+  prev numeric;
+begin
+  if not public.owns_shop(p_shop) then
+    raise exception 'not allowed' using errcode = '42501';
+  end if;
+  perform set_config('sync.stock_write', 'on', true);
+  for r in
+    select (e ->> 'sync_id')::uuid as id,
+           coalesce((e ->> 'total')::numeric, 0) as total,
+           (e ->> 'stock')::numeric as stock
+    from jsonb_array_elements(p_rows) e
+  loop
+    perform 1 from public.products p
+      where p.sync_id = r.id and p.shop_id = p_shop
+      for update;
+    if not found then
+      continue;
+    end if;
+    if p_set then
+      update public.products p
+        set stock = coalesce(r.stock, p.stock), device_id = null
+        where p.sync_id = r.id;
+    else
+      select t.total into prev from public.sync_stock_totals t
+        where t.product_id = r.id and t.counter = p_counter;
+      -- device_id = null: every till downloads the new figure, this one too.
+      update public.products p
+        set stock = p.stock + (r.total - coalesce(prev, 0)), device_id = null
+        where p.sync_id = r.id;
+    end if;
+    insert into public.sync_stock_totals (product_id, counter, total)
+      values (r.id, p_counter, r.total)
+      on conflict (product_id, counter) do update set total = excluded.total;
+    return next r.id;
+  end loop;
+  perform set_config('sync.stock_write', 'off', true);
+end;
+$$;
+revoke all on function public.sync_stock(uuid, text, jsonb, boolean) from public, anon;
+grant execute on function public.sync_stock(uuid, text, jsonb, boolean) to authenticated;
+
+-- Make the API see the new functions straight away.
+notify pgrst, 'reload schema';

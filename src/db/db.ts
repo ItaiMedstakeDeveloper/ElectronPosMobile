@@ -6,6 +6,7 @@ import { getMetaSettings, setMetaSetting } from "@/db/meta";
 import {
   SYNC_TABLES,
   ensureSyncSchema,
+  markRestored,
   getOutboxCounts,
   type SyncTable,
   type OutboxCounts,
@@ -410,10 +411,20 @@ export async function initDb() {
   // retried on the next start; it must never stop the till from opening.
   try {
     await ensureSyncSchema(db);
+    // This file was just restored from a backup (see src/lib/backup.ts).
+    const restoredKey = restoredFlagKey(activeDbFile);
+    if ((await getMetaSettings())[restoredKey] === "1") {
+      await markRestored(db);
+      await setMetaSetting(restoredKey, "");
+    }
   } catch (e) {
     console.error("Sync schema setup failed (will retry next start)", e);
   }
 }
+
+// Meta setting saying a shop's file was restored from a backup and its sync
+// state must be rebuilt from the cloud before it syncs again.
+export const restoredFlagKey = (file: string) => `sync_restored:${file}`;
 
 export async function getCategories(): Promise<Category[]> {
   const db = await open();

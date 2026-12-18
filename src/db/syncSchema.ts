@@ -31,7 +31,8 @@ export const SYNC_TABLES = [
 ] as const;
 export type SyncTable = (typeof SYNC_TABLES)[number];
 
-const SCHEMA_VERSION = 1;
+// 1 = sync ids, outbox triggers. 2 = stock movement tracking (below).
+const SCHEMA_VERSION = 2;
 
 // A random version-4 UUID generated inside SQLite (the same text format
 // Postgres' uuid type accepts).
@@ -126,12 +127,56 @@ export async function ensureSyncSchema(
       PRIMARY KEY (table_name, row_sync_id)
     );
 
-    -- Per cloud table: the change number we've downloaded up to.
+    -- Per cloud table: how far we've downloaded. Cloud rows are read in
+    -- (change_txid, change_seq) order; \`txid\` and \`cursor\` are the last pair
+    -- seen (see sync_fetch in supabase/schema.sql).
     CREATE TABLE IF NOT EXISTS sync_cursors (
       table_name TEXT PRIMARY KEY,
       cursor INTEGER NOT NULL DEFAULT 0
     );
+
+    -- Rows known to be deleted (here or in the cloud). A downloaded row that
+    -- points at one of them gets NULL there instead of waiting forever for a
+    -- parent that will never come.
+    CREATE TABLE IF NOT EXISTS sync_tombstones (
+      table_name TEXT NOT NULL,
+      row_sync_id TEXT NOT NULL,
+      PRIMARY KEY (table_name, row_sync_id)
+    );
+
+    -- Rows to download again on the next sync whatever the cursors say (a held
+    -- change an admin stopped retrying: the cloud's copy replaces ours).
+    CREATE TABLE IF NOT EXISTS sync_refetch (
+      table_name TEXT NOT NULL,
+      row_sync_id TEXT NOT NULL,
+      PRIMARY KEY (table_name, row_sync_id)
+    );
+
+    -- Rows the cloud has, collected during the full download after a restore.
+    CREATE TABLE IF NOT EXISTS sync_seen (
+      table_name TEXT NOT NULL,
+      row_sync_id TEXT NOT NULL,
+      PRIMARY KEY (table_name, row_sync_id)
+    );
+
+    -- Stock movements made on this device, per product. Stock is uploaded as
+    -- movements, not as the number on the shelf, so two tills selling the same
+    -- product both count. \`total\` = every movement since \`stock_key\` was set
+    -- (sync_control); \`sent\` = the part of it the cloud has confirmed;
+    -- \`reset\` = 1: upload this product's stock as an absolute number once
+    -- (it was here when the shop moved to another project).
+    CREATE TABLE IF NOT EXISTS sync_stock_moves (
+      product_sync_id TEXT PRIMARY KEY,
+      total REAL NOT NULL DEFAULT 0,
+      sent REAL NOT NULL DEFAULT 0,
+      reset INTEGER NOT NULL DEFAULT 0
+    );
   `);
+  if (!(await hasColumn(db, "sync_cursors", "txid"))) {
+    await db.execAsync(
+      "ALTER TABLE sync_cursors ADD COLUMN txid INTEGER NOT NULL DEFAULT 0",
+    );
+  }
 
   // Per-shop sync progress lives in this shop's own file:
   //   pull_cursor    — unused since the cloud moved to one table per table
@@ -151,6 +196,22 @@ export async function ensureSyncSchema(
   if (!(await hasColumn(db, "sync_control", "last_synced_at"))) {
     await db.execAsync("ALTER TABLE sync_control ADD COLUMN last_synced_at TEXT");
   }
+  //   stock_key       — names this device's stock movement counter in the
+  //                     cloud. A new one starts the count from zero (after a
+  //                     restore or a move to another project).
+  //   restore_pending — 1 = a backup was restored; the next sync downloads
+  //                     everything from the cloud (see resyncAfterRestore).
+  if (!(await hasColumn(db, "sync_control", "stock_key"))) {
+    await db.execAsync("ALTER TABLE sync_control ADD COLUMN stock_key TEXT");
+  }
+  if (!(await hasColumn(db, "sync_control", "restore_pending"))) {
+    await db.execAsync(
+      "ALTER TABLE sync_control ADD COLUMN restore_pending INTEGER NOT NULL DEFAULT 0",
+    );
+  }
+  await db.runAsync(
+    `UPDATE sync_control SET stock_key = ${UUID_SQL} WHERE id = 1 AND stock_key IS NULL`,
+  );
 
   // If the app was killed while applying downloaded rows, the triggers would
   // stay off and local changes would silently stop being queued.
@@ -159,10 +220,55 @@ export async function ensureSyncSchema(
   const ctl = await db.getFirstAsync<{ schema_version: number }>(
     "SELECT schema_version FROM sync_control WHERE id = 1",
   );
-  if ((ctl?.schema_version ?? 0) >= SCHEMA_VERSION) return;
+  const version = ctl?.schema_version ?? 0;
+  if (version >= SCHEMA_VERSION) return;
 
-  // First run on this shop file: give every existing row a UUID, install the
-  // triggers, and queue everything already here for its first upload.
+  if (version < 1) await installSyncIds(db);
+  if (version < 2) {
+    // Every change to a product's stock made on this device (a sale, a GRV, a
+    // write-off, an edit) adds to its movement total. Changes downloaded from
+    // the cloud don't count: they are other devices' movements.
+    await db.withTransactionAsync(async () => {
+      await db.execAsync(`
+        CREATE TRIGGER IF NOT EXISTS sync_products_stock
+        AFTER UPDATE OF stock ON products
+        WHEN ${TRIGGERS_ON} AND NEW.sync_id IS NOT NULL AND NEW.stock IS NOT OLD.stock
+        BEGIN
+          INSERT INTO sync_stock_moves (product_sync_id, total)
+            VALUES (NEW.sync_id, NEW.stock - OLD.stock)
+          ON CONFLICT(product_sync_id) DO UPDATE SET total = total + excluded.total;
+        END;
+      `);
+      await db.runAsync("UPDATE sync_control SET schema_version = 2 WHERE id = 1");
+    });
+  }
+}
+
+// After a backup was restored over this shop's file. The file's sync state is
+// from the day of the backup: its upload queue holds changes the cloud got
+// long ago, its download positions are old, and its stock movement count no
+// longer matches the cloud's. Clear all of it and have the next sync rebuild
+// it from the cloud (see resyncAfterRestore in src/lib/syncEngine.ts). Runs
+// when the restored file is first opened, before any sale can be made on it.
+export async function markRestored(db: SQLite.SQLiteDatabase): Promise<void> {
+  await db.withTransactionAsync(async () => {
+    await db.execAsync(`
+      DELETE FROM sync_outbox;
+      DELETE FROM sync_waiting;
+      DELETE FROM sync_cursors;
+      DELETE FROM sync_refetch;
+      DELETE FROM sync_seen;
+      DELETE FROM sync_stock_moves;
+      UPDATE sync_control
+        SET restore_pending = 1, stock_key = ${UUID_SQL}
+        WHERE id = 1;
+    `);
+  });
+}
+
+// First run on a shop file: give every existing row a UUID, install the
+// triggers, and queue everything already here for its first upload.
+async function installSyncIds(db: SQLite.SQLiteDatabase): Promise<void> {
   await db.withTransactionAsync(async () => {
     for (const t of SYNC_TABLES) {
       if (!(await hasColumn(db, t, "sync_id"))) {
@@ -177,10 +283,7 @@ export async function ensureSyncSchema(
         ON CONFLICT(table_name, row_sync_id) DO NOTHING;
       `);
     }
-    await db.runAsync(
-      "UPDATE sync_control SET schema_version = ? WHERE id = 1",
-      SCHEMA_VERSION,
-    );
+    await db.runAsync("UPDATE sync_control SET schema_version = 1 WHERE id = 1");
   });
 }
 

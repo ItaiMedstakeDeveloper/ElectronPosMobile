@@ -150,6 +150,12 @@ async function restoreBackupNow(uri: string): Promise<RestoreResult> {
     for (const [k, v] of Object.entries(preserved)) {
       await meta.setMetaSetting(k, v);
     }
+    // Each restored shop file holds the sync state of the backup's day. Have
+    // it rebuilt from the cloud when the file is next opened (db.initDb), so
+    // the cloud's newer data comes back and stale changes aren't re-uploaded.
+    for (const name of Object.keys(databases)) {
+      if (name !== META_DB) await meta.setMetaSetting(db.restoredFlagKey(name), "1");
+    }
 
     const shops = await meta.listShops();
     return { ok: true, shops: shops.length };

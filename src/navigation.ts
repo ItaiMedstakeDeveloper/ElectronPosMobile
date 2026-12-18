@@ -177,6 +177,10 @@ export function canAccess(role: UserRole | null, pathname: string): boolean {
     return false;
   if (pathname === "/backup" || pathname.startsWith("/backup/"))
     return role === "admin";
+  // Sync Data can turn off online backup and drop held records: owner only.
+  // Auto sync keeps running in the background for every role.
+  if (pathname === "/sync" || pathname.startsWith("/sync/"))
+    return role === "admin";
   return true;
 }
 
@@ -209,7 +213,8 @@ export function navSectionsFor(role: UserRole | null): NavSection[] {
       (s) =>
         !(s.type === "group" && s.label === "Users") &&
         !(s.type === "link" && s.label === "Shops") &&
-        !(s.type === "link" && s.label === "Backup"),
+        !(s.type === "link" && s.label === "Backup") &&
+        !(s.type === "link" && s.label === "Sync Data"),
     );
   }
   return navSections; // admin

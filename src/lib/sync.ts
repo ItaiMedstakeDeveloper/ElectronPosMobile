@@ -18,6 +18,7 @@ import {
   retryHeld,
   dropHeld,
   relinkToCloud,
+  resyncAfterRestore,
   RemoteError,
   type Remote,
   type Db,
@@ -400,7 +401,7 @@ function friendly(e: unknown): string {
   if (/relation .* does not exist|could not find the table/i.test(msg)) {
     return "The online database isn't set up yet. Run supabase/schema.sql in the Supabase SQL Editor.";
   }
-  if (/could not find the .* column/i.test(msg)) {
+  if (/could not find the .* (column|function)|function .* does not exist/i.test(msg)) {
     return "The online database is out of date for this version of the app. Run the latest supabase/schema.sql in the Supabase SQL Editor.";
   }
   return msg;
@@ -423,12 +424,38 @@ const CLOUD_META = new Set([
   "deleted",
   "device_id",
   "change_seq",
+  "change_txid",
   "server_updated_at",
 ]);
+
+function toRemoteRow(table: SyncTable, row: Record<string, unknown>): RemoteRow {
+  const values: Record<string, unknown> = {};
+  for (const [k, v] of Object.entries(row)) {
+    if (!CLOUD_META.has(k)) values[k] = v;
+  }
+  return {
+    table_name: table,
+    sync_id: String(row.sync_id),
+    data: values,
+    deleted: row.deleted === true,
+    change_txid: Number(row.change_txid ?? 0),
+    change_seq: Number(row.change_seq ?? 0),
+  };
+}
 
 // The cloud tables, one per synced SQLite table (see syncEngine.ts).
 function supabaseRemote(shopId: string, deviceId: string): Remote {
   const sb = getSupabase();
+  const stockCall = async (key: string, rows: unknown[], set: boolean) => {
+    const { data, error } = await sb.rpc("sync_stock", {
+      p_shop: shopId,
+      p_counter: key,
+      p_rows: rows,
+      p_set: set,
+    });
+    if (error) throw toRemoteError(error);
+    return ((data ?? []) as unknown[]).map(String);
+  };
   return {
     async upsert(table, rows) {
       const { error } = await sb.from(table).upsert(
@@ -451,31 +478,36 @@ function supabaseRemote(shopId: string, deviceId: string): Remote {
         .in("sync_id", syncIds);
       if (error) throw toRemoteError(error);
     },
-    async fetchSince(table, cursor, limit) {
+    async fetchSince(table, after, limit, includeOwn) {
+      // sync_fetch (supabase/schema.sql) only returns rows whose transaction
+      // can no longer be overtaken by one still running, so none is skipped.
+      const { data, error } = await sb.rpc("sync_fetch", {
+        p_table: table,
+        p_shop: shopId,
+        p_after_txid: after.txid,
+        p_after_seq: after.seq,
+        // Changes by other tills (or made directly online), not our own.
+        p_skip_device: includeOwn ? null : deviceId,
+        p_limit: limit,
+      });
+      if (error) throw toRemoteError(error);
+      return ((data ?? []) as Record<string, unknown>[]).map((row) =>
+        toRemoteRow(table, row),
+      );
+    },
+    async fetchRows(table, syncIds) {
       const { data, error } = await sb
         .from(table)
         .select("*")
         .eq("shop_id", shopId)
-        .gt("change_seq", cursor)
-        // Changes by other tills (or made directly online), not our own.
-        .or(`device_id.is.null,device_id.neq."${deviceId}"`)
-        .order("change_seq", { ascending: true })
-        .limit(limit);
+        .in("sync_id", syncIds);
       if (error) throw toRemoteError(error);
-      return (data ?? []).map((row: Record<string, unknown>): RemoteRow => {
-        const values: Record<string, unknown> = {};
-        for (const [k, v] of Object.entries(row)) {
-          if (!CLOUD_META.has(k)) values[k] = v;
-        }
-        return {
-          table_name: table,
-          sync_id: String(row.sync_id),
-          data: values,
-          deleted: row.deleted === true,
-          change_seq: Number(row.change_seq),
-        };
-      });
+      return ((data ?? []) as Record<string, unknown>[]).map((row) =>
+        toRemoteRow(table, row),
+      );
     },
+    addStock: (key, moves) => stockCall(key, moves, false),
+    setStock: (key, rows) => stockCall(key, rows, true),
   };
 }
 
@@ -555,13 +587,22 @@ async function runSync(): Promise<SyncResult> {
       .upsert({ id: shop.syncId, name: shop.name }, { onConflict: "id" });
     if (shopError) throw toRemoteError(shopError);
 
-    await relinkToCloud(conn, SUPABASE_URL, writeTxn);
+    // Moving to another project uploads everything again, which also covers
+    // a backup restored meanwhile.
+    const relinked = await relinkToCloud(conn, SUPABASE_URL, writeTxn);
+    const ctl = await conn.getFirstAsync<{ restore_pending: number }>(
+      "SELECT restore_pending FROM sync_control WHERE id = 1",
+    );
     const remote = supabaseRemote(shop.syncId, await getDeviceId());
     // Download first: rows with local changes not yet uploaded are left alone,
     // then the upload overwrites the cloud copy, so the last device to sync
     // wins and every device ends up with the same version. (Uploading first
     // could pull another device's OLDER edit over this device's newer one.)
-    const pull = await pullChanges(conn, remote, writeTxn);
+    // After a backup was restored, the download is the whole shop.
+    const pull =
+      !relinked && ctl?.restore_pending
+        ? await resyncAfterRestore(conn, remote, writeTxn)
+        : await pullChanges(conn, remote, writeTxn);
     const push = await pushChanges(conn, remote);
 
     await conn.runAsync(

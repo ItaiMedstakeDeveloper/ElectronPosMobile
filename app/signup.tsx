@@ -1,4 +1,4 @@
-import React, { useEffect, useState } from "react";
+import React, { useState } from "react";
 import {
     View,
     Text,
@@ -14,12 +14,12 @@ import { Button, FormScrollView, TextField } from "@/components/ui";
 import { colors, spacing, radius } from "@/theme";
 import { useAuth } from "@/context/AuthContext";
 import { homeFor } from "@/navigation";
-import * as meta from "@/db/meta";
 
-// Owner registration, for first setup only: creates the device's owner
-// (email + password, with an optional phone) and signs straight in. Once the
-// device has an owner, this screen sends you back to the login screen, and
-// everyone else (managers, cashiers) is added by the owner from Users.
+// Admin self-registration. Creates an administrator account (email + password,
+// with an optional phone) and signs straight in. Cashiers do not self-register
+// — an admin creates them from the Users screen. The FIRST person to register
+// on the device is the shop's online owner: only they turn on and manage
+// online backup (see meta.primaryOwnerId).
 export default function SignUp() {
     const router = useRouter();
     const { role, register } = useAuth();
@@ -29,16 +29,8 @@ export default function SignUp() {
     const [password, setPassword] = useState("");
     const [error, setError] = useState<string | null>(null);
     const [busy, setBusy] = useState(false);
-    const [hasOwner, setHasOwner] = useState(false);
-    useEffect(() => {
-        meta
-            .hasRealOwner()
-            .then(setHasOwner)
-            .catch(() => {});
-    }, []);
 
     if (role) return <Redirect href={homeFor(role) as any} />;
-    if (hasOwner) return <Redirect href="/" />;
 
     const createAccount = async () => {
         setError(null);

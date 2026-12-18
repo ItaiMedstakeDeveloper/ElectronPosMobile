@@ -184,10 +184,10 @@ async function migrateFromLegacy(db: SQLite.SQLiteDatabase): Promise<void> {
 }
 
 // Older versions created a demo owner on every device, with a password anyone
-// could look up. New devices start with no owner: the first person to open the
-// app registers as the owner (app/signup.tsx). On a device that still has the
-// demo account, it keeps working until a real owner exists, then it's switched
-// off. One the owner has given a new password counts as a real owner.
+// could look up. New devices start with no owner: people register themselves
+// (app/signup.tsx). On a device that still has the demo account, it keeps
+// working until a real owner exists, then it's switched off. One the owner has
+// given a new password counts as a real owner.
 const DEMO_OWNER_EMAIL = "admin@electronpos.co.zw";
 const DEMO_OWNER_PASSWORD = "admin123";
 
@@ -198,18 +198,45 @@ async function isDemoOwner(row: { email: string | null; password: string }) {
   );
 }
 
-async function realOwnerExists(db: SQLite.SQLiteDatabase): Promise<boolean> {
-  const rows = await db.getAllAsync<{ email: string | null; password: string }>(
-    "SELECT email, password FROM owners WHERE active = 1",
+// The first real owner registered on this device (lowest id), or null.
+async function firstRealOwnerId(db: SQLite.SQLiteDatabase): Promise<string | null> {
+  const rows = await db.getAllAsync<{ id: number; email: string | null; password: string }>(
+    "SELECT id, email, password FROM owners WHERE active = 1 ORDER BY id",
   );
-  for (const r of rows) if (!(await isDemoOwner(r))) return true;
-  return false;
+  for (const r of rows) if (!(await isDemoOwner(r))) return String(r.id);
+  return null;
 }
 
-// Does this device have its owner yet? If not, the login screen offers
-// "Register" (first setup); otherwise registering is closed.
-export async function hasRealOwner(): Promise<boolean> {
-  return realOwnerExists(await openMeta());
+async function realOwnerExists(db: SQLite.SQLiteDatabase): Promise<boolean> {
+  return (await firstRealOwnerId(db)) != null;
+}
+
+// The first person who registered on this device (lowest id), ignoring the
+// old demo account. Used to pick the online owner when none is chosen yet
+// (see getOnlineOwnerId in src/lib/sync.ts).
+export async function primaryOwnerId(): Promise<string | null> {
+  return firstRealOwnerId(await openMeta());
+}
+
+// Meta setting holding the online owner's id once chosen.
+export const ONLINE_OWNER_KEY = "online_owner_id";
+
+export async function isActiveOwnerId(id: string): Promise<boolean> {
+  const db = await openMeta();
+  const row = await db.getFirstAsync<{ c: number }>(
+    "SELECT COUNT(*) AS c FROM owners WHERE id = ? AND active = 1",
+    Number(id),
+  );
+  return (row?.c ?? 0) > 0;
+}
+
+export async function ownerIdByEmail(email: string): Promise<string | null> {
+  const db = await openMeta();
+  const row = await db.getFirstAsync<{ id: number }>(
+    "SELECT id FROM owners WHERE email = ? AND active = 1",
+    normEmail(email),
+  );
+  return row ? String(row.id) : null;
 }
 
 // Switch the demo owner off once a real owner exists (at start-up, and right

@@ -33,6 +33,9 @@ type IoniconName = React.ComponentProps<typeof Ionicons>["name"];
 export default function SyncScreen() {
   const sync = useSyncState();
   const [busy, setBusy] = useState(false);
+  // Only the shop's online owner (first to register) can turn online backup
+  // on/off or drop held records. Everyone else sees the status.
+  const { isOnlineOwner } = useAuth();
 
   // Re-check counts and connection whenever the screen is opened, then every
   // 15 seconds while it stays open.
@@ -90,8 +93,25 @@ export default function SyncScreen() {
             </Text>
           </View>
         </Card>
-      ) : (
+      ) : isOnlineOwner ? (
         <AccountCard signedIn={sync.signedIn} account={sync.account} />
+      ) : (
+        <Card style={s.notice}>
+          <Ionicons name="lock-closed-outline" size={22} color="#8a6d00" />
+          <View style={{ flex: 1 }}>
+            <Text style={s.noticeTitle}>
+              {sync.signedIn && sync.account
+                ? `Backed up under ${sync.account}`
+                : "Online backup is off"}
+            </Text>
+            <Text style={s.noticeText}>
+              Only the shop's online owner can manage online backup: the person
+              it runs under (the first to register on this device, if it isn't
+              on yet). Sales made here still upload automatically while it's
+              on.
+            </Text>
+          </View>
+        </Card>
       )}
 
       {sync.lastError && (
@@ -121,7 +141,7 @@ export default function SyncScreen() {
         disabled={!canSync}
       />
 
-      {sync.needsReview.length > 0 && (
+      {isOnlineOwner && sync.needsReview.length > 0 && (
         <NeedsReview items={sync.needsReview} />
       )}
     </Screen>
@@ -137,24 +157,23 @@ function AccountCard({
   account: string | null;
 }) {
   const { user } = useAuth();
-  const [email, setEmail] = useState(
-    user?.role === "admin" ? (user.email ?? "") : "",
-  );
+  // Always the signed-in owner's own login (only the online owner sees this
+  // card): the backup can't be moved to another person's account from here.
+  const email = user?.role === "admin" ? (user.email ?? "") : "";
   const [password, setPassword] = useState("");
   const [busy, setBusy] = useState(false);
 
   const submit = async () => {
-    if (!email.trim() || !password) {
-      notify("Enter the owner email and password.", "Online backup");
+    if (!email || !password) {
+      notify("Enter your password.", "Online backup");
       return;
     }
     setBusy(true);
-    // Must be this app's owner login, so the online account always matches it.
     const owner = await meta.authenticateOwner(email, password).catch(() => null);
-    if (!owner) {
+    if (!owner || owner.id !== user?.id) {
       setBusy(false);
       notify(
-        "That isn't the owner's email and password for this app. Use the login you created when you registered.",
+        "That password is wrong. Use the password you log in to this app with.",
         "Online backup",
       );
       return;
@@ -195,22 +214,14 @@ function AccountCard({
     <Card>
       <Text style={s.noticeTitle}>Turn on online backup</Text>
       <Text style={[s.noticeText, { marginBottom: spacing.md }]}>
-        Online backup uses the shop owner's login. Enter the email and password
-        you use to log in to this app as the owner.
+        Online backup uses your login. Enter the password you log in to this
+        app with.
       </Text>
+      <Text style={s.catLabel}>{email}</Text>
       <TextField
-        label="Owner email"
-        icon="mail-outline"
-        placeholder="you@example.com"
-        autoCapitalize="none"
-        keyboardType="email-address"
-        value={email}
-        onChangeText={setEmail}
-      />
-      <TextField
-        label="Owner password"
+        label="Password"
         icon="lock-closed-outline"
-        placeholder="Your owner login password"
+        placeholder="Your login password"
         secureTextEntry
         value={password}
         onChangeText={setPassword}

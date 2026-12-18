@@ -230,6 +230,26 @@ async function readSession(): Promise<{
   }
 }
 
+// ---------------------------------------------------------------- owner
+
+// The shop's online owner: the one owner login that manages online backup
+// (the shop's data in Supabase belongs to their online account). It is
+// whoever online backup is signed in as on this device, remembered once seen.
+// Until backup has been turned on, it's the first person who registered; that
+// isn't remembered, so a session that couldn't be read (offline with an
+// expired login, say) never fixes the wrong person for good.
+export async function getOnlineOwnerId(): Promise<string | null> {
+  const saved = (await meta.getMetaSettings())[meta.ONLINE_OWNER_KEY];
+  if (saved && (await meta.isActiveOwnerId(saved))) return saved;
+  const session = await readSession();
+  const linked = session.account ? await meta.ownerIdByEmail(session.account) : null;
+  if (linked) {
+    await meta.setMetaSetting(meta.ONLINE_OWNER_KEY, linked);
+    return linked;
+  }
+  return meta.primaryOwnerId();
+}
+
 // ---------------------------------------------------------------- refresh
 
 // Re-read record counts, queued changes and review items for the active shop,
@@ -334,10 +354,18 @@ export async function linkCloudAccount(
       return { ok: true, message: "Online backup is on." };
     }
     if (signedInAs) {
-      return {
-        ok: false,
-        error: `This device is already backing up under ${signedInAs}.`,
-      };
+      // Left behind by a login that's no longer an owner here (the old demo
+      // account, or a removed owner): sign it out and link this owner. If the
+      // shop's online copy belongs to that old account, the next sync says so
+      // on the Sync screen.
+      if (!(await meta.ownerIdByEmail(signedInAs))) {
+        await pauseSync(() => auth.signOut());
+      } else {
+        return {
+          ok: false,
+          error: `This device is already backing up under ${signedInAs}.`,
+        };
+      }
     }
 
     const signedIn = await auth.signInWithPassword({ email: address, password });

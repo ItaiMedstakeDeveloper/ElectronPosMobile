@@ -2,7 +2,7 @@ import * as SQLite from "expo-sqlite";
 import { Platform } from "react-native";
 import * as seed from "@/data/mockData";
 import { hashPassword, verifyPassword } from "@/lib/hash";
-import { getMetaSettings, setMetaSetting } from "@/db/meta";
+import { getMetaSettings, setMetaSetting, listShops } from "@/db/meta";
 import {
   SYNC_TABLES,
   ensureSyncSchema,
@@ -1023,6 +1023,30 @@ export async function countAdmins(excludeId?: string): Promise<number> {
 // Manager sign-in: email + password, scoped to the active shop. Global admins
 // (owners) authenticate against the meta store instead (see meta.authenticateOwner);
 // cashiers use phone + passcode below.
+// Is this email already a staff login (manager) in any shop on this device?
+// Owners log in with email too and are checked first, so an owner with a
+// manager's email would lock that manager out.
+export async function staffEmailExists(email: string): Promise<boolean> {
+  const e = normEmail(email);
+  if (!e) return false;
+  const files = new Set([activeDbFile, ...(await listShops()).map((s) => s.dbFile)]);
+  for (const file of files) {
+    const active = file === activeDbFile;
+    const conn = active
+      ? await open()
+      : await SQLite.openDatabaseAsync(file, { useNewConnection: true });
+    try {
+      const row = await conn
+        .getFirstAsync<{ c: number }>("SELECT COUNT(*) AS c FROM users WHERE email = ?", e)
+        .catch(() => null); // a shop file without staff yet
+      if ((row?.c ?? 0) > 0) return true;
+    } finally {
+      if (!active) await conn.closeAsync();
+    }
+  }
+  return false;
+}
+
 export async function authenticateManager(
   email: string,
   password: string,

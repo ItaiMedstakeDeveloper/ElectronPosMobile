@@ -355,20 +355,40 @@ export async function ensureSyncSchema(
 // longer matches the cloud's. Clear all of it and have the next sync rebuild
 // it from the cloud (see resyncAfterRestore in src/lib/syncEngine.ts). Runs
 // when the restored file is first opened, before any sale can be made on it.
+const RESTORED_SYNC_STATE_SQL = `
+  DELETE FROM sync_outbox;
+  DELETE FROM sync_waiting;
+  DELETE FROM sync_cursors;
+  DELETE FROM sync_refetch;
+  DELETE FROM sync_seen;
+  DELETE FROM sync_stock_moves;
+  UPDATE sync_control
+    SET restore_pending = 1, stock_key = ${UUID_SQL}
+    WHERE id = 1;
+`;
+
 export async function markRestored(db: SQLite.SQLiteDatabase): Promise<void> {
   await db.withTransactionAsync(async () => {
-    await db.execAsync(`
-      DELETE FROM sync_outbox;
-      DELETE FROM sync_waiting;
-      DELETE FROM sync_cursors;
-      DELETE FROM sync_refetch;
-      DELETE FROM sync_seen;
-      DELETE FROM sync_stock_moves;
-      UPDATE sync_control
-        SET restore_pending = 1, stock_key = ${UUID_SQL}
-        WHERE id = 1;
-    `);
+    await db.execAsync(RESTORED_SYNC_STATE_SQL);
   });
+}
+
+// Sync Data → "Restore from online backup": empty this shop file so the next
+// sync fills it with a shop's online copy (the shop's online id is switched
+// by the caller). Every synced table is emptied with the triggers off, so no
+// deletion is queued for upload; then the file is marked restored, which makes
+// the next sync download the whole shop, this device's own uploads included
+// (resyncAfterRestore). Runs inside the caller's transaction.
+export async function emptyForCloudRestore(txn: {
+  execAsync(sql: string): Promise<unknown>;
+}): Promise<void> {
+  await txn.execAsync(`
+    UPDATE sync_control SET applying_remote = 1 WHERE id = 1;
+    ${[...SYNC_TABLES].reverse().map((t) => `DELETE FROM ${t};`).join("\n    ")}
+    DELETE FROM sync_tombstones;
+    ${RESTORED_SYNC_STATE_SQL}
+    UPDATE sync_control SET applying_remote = 0 WHERE id = 1;
+  `);
 }
 
 // First run on a shop file: give every existing row a UUID, install the

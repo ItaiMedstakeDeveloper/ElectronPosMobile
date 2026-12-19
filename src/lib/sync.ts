@@ -3,6 +3,7 @@ import { AppState, Platform } from "react-native";
 import * as db from "@/db/db";
 import type { CountableTable } from "@/db/db";
 import type { SyncTable } from "@/db/syncSchema";
+import { emptyForCloudRestore } from "@/db/syncSchema";
 import * as meta from "@/db/meta";
 import { getDeviceId } from "@/lib/device";
 import {
@@ -698,6 +699,125 @@ async function runSync(): Promise<SyncResult> {
 // sync (a fresh device downloads the shop's whole history).
 export function downloadAll(): Promise<SyncResult> {
   return syncNow();
+}
+
+// ---------------------------------------------------------------- restore
+
+// A shop in the signed-in owner's online account.
+export type CloudShop = {
+  id: string;
+  name: string;
+  createdAt: string;
+  sales: number; // sales recorded in it, to tell shops apart
+};
+
+// Check we can reach the owner's online account; an error message if not.
+async function cloudReady(): Promise<string | null> {
+  if (!isSyncConfigured()) return "Online backup isn't set up in this app.";
+  const online = await checkOnline();
+  setState({ online });
+  if (!online) return "You're offline. Connect to the internet and try again.";
+  const session = await readSession();
+  if (!session.signedIn) {
+    return "Online backup isn't on for this phone. Sign in as the owner (with the same email and password as before), then try again.";
+  }
+  return null;
+}
+
+// The owner's online shops other than the one this phone uses now: the ones
+// "Restore from online backup" can bring onto this phone.
+export async function listCloudShops(): Promise<
+  { ok: true; shops: CloudShop[] } | { ok: false; error: string }
+> {
+  const notReady = await cloudReady();
+  if (notReady) return { ok: false, error: notReady };
+  try {
+    const activeId = await meta.getActiveShopId();
+    const current = activeId ? (await meta.getShop(activeId))?.syncId : null;
+    const sb = getSupabase();
+    // Row Level Security: only the shops this account owns come back.
+    const { data, error } = await sb
+      .from("shops")
+      .select("id, name, created_at")
+      .order("created_at", { ascending: true });
+    if (error) throw toRemoteError(error);
+    const shops: CloudShop[] = [];
+    for (const s of (data ?? []) as {
+      id: string;
+      name: string;
+      created_at: string;
+    }[]) {
+      if (s.id === current) continue;
+      const { count, error: countError } = await sb
+        .from("sales")
+        .select("sync_id", { count: "exact", head: true })
+        .eq("shop_id", s.id)
+        .eq("deleted", false);
+      if (countError) throw toRemoteError(countError);
+      shops.push({
+        id: s.id,
+        name: s.name,
+        createdAt: s.created_at,
+        sales: count ?? 0,
+      });
+    }
+    return { ok: true, shops };
+  } catch (e) {
+    return {
+      ok: false,
+      error: e instanceof RemoteError ? e.message : friendly(e),
+    };
+  }
+}
+
+// Replace this phone's shop data with an online shop's copy: after clearing
+// the app's data, reinstalling, or on a new phone. This phone's current shop
+// data is emptied (nothing of it is uploaded), the shop is switched to the
+// online shop, and a sync downloads all of it. If the download is cut short,
+// the next sync carries on where it stopped.
+export async function restoreFromCloud(shop: CloudShop): Promise<SyncResult> {
+  const notReady = await cloudReady();
+  if (notReady) return { ok: false, error: notReady };
+  try {
+    await pauseSync(async () => {
+      // Still this account's (and still there)?
+      const { data, error } = await getSupabase()
+        .from("shops")
+        .select("id")
+        .eq("id", shop.id)
+        .maybeSingle();
+      if (error) throw toRemoteError(error);
+      if (!data)
+        throw new Error("That online shop couldn't be found in your account.");
+
+      const file = db.getActiveDbFile();
+      const activeId = await meta.getActiveShopId();
+      const local = activeId ? await meta.getShop(activeId) : null;
+      if (!activeId || !local)
+        throw new Error("No shop is open on this phone.");
+      if ((local.dbFile || file) !== file)
+        throw new Error("The shop changed. Try again.");
+      // Empty first, then switch: if switching fails, the next sync just
+      // fills the empty shop from its previous online copy again. (The other
+      // way round could upload this phone's data into the restored shop.)
+      await db.withSyncWriteTxn((txn) => emptyForCloudRestore(txn), file);
+      await meta.setShopCloudId(activeId, shop.id, shop.name);
+    });
+  } catch (e) {
+    const error = e instanceof RemoteError ? e.message : friendly(e);
+    return { ok: false, error: `Couldn't restore: ${error}` };
+  }
+  remoteChangeListeners.forEach((fn) => fn()); // screens show the emptied shop
+  const res = await syncNow();
+  return res.ok
+    ? {
+        ok: true,
+        message: `${shop.name} has been restored onto this phone. ${res.message}`,
+      }
+    : {
+        ok: false,
+        error: `The download didn't finish (${res.error}). It carries on by itself next time this phone syncs.`,
+      };
 }
 
 // ---------------------------------------------------------------- automatic

@@ -194,7 +194,8 @@ export function DataProvider({ children }: { children: React.ReactNode }) {
     const reverseSale = async (saleId: number) => {
         if (backend.current !== "sqlite") return;
         await db.reverseSale(saleId);
-        await reloadStock(); // voided items return to available stock
+        // Voided: a failed refresh must not look like a failed void.
+        await reloadStock().catch(console.error); // voided items return to available stock
     };
     // Receive a purchase order: create a GRV linked to the PO (which raises
     // stock via the stocks ledger) and flip the PO's status to 'received'.

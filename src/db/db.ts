@@ -313,10 +313,17 @@ export async function initDb() {
   `);
 
   // Seed once, mapping the mock string ids (c1, p1…) to fresh integer primary keys.
+  // Only into a brand-new file: one that has been used before (it has the
+  // sync tables, added below) is never seeded again, even with no categories.
+  // Otherwise sample products would appear in a shop being restored from the
+  // online backup (emptied first), or one whose owner deleted everything.
   const row = await db.getFirstAsync<{ c: number }>(
     "SELECT COUNT(*) as c FROM categories",
   );
-  if ((row?.c ?? 0) === 0) {
+  const usedBefore = await db.getFirstAsync<{ x: number }>(
+    "SELECT 1 AS x FROM sqlite_master WHERE type = 'table' AND name = 'sync_control'",
+  );
+  if ((row?.c ?? 0) === 0 && !usedBefore) {
     const idMap: Record<string, number> = {};
     for (const c of seed.categories) {
       const res = await db.runAsync(
@@ -1189,6 +1196,8 @@ export type SaleRecord = {
   change: number;
   paymentMethod: string;
   userName: string | null;
+  customerId: string | null;
+  customerName: string | null; // null for a walk-in; "Deleted customer" if gone
   createdAt: string;
   reversed: boolean;
   reversedAt: string | null;
@@ -1207,7 +1216,9 @@ export async function getSales(
   const params = from && to ? periodArgs(from, to) : [];
   const sales = await db.getAllAsync<any>(
     `SELECT id, subtotal, tax, total, amount_paid, change, payment_method,
-                user_name, created_at, reversed, reversed_at
+                user_name, customer_id, created_at, reversed, reversed_at,
+                (SELECT c.customer_name FROM customers c WHERE c.id = sales.customer_id)
+                  AS customer_name
          FROM sales ${where} ORDER BY id DESC`,
     ...params,
   );
@@ -1237,6 +1248,9 @@ export async function getSales(
     change: Number(s.change) || 0,
     paymentMethod: s.payment_method,
     userName: s.user_name ?? null,
+    customerId: s.customer_id == null ? null : String(s.customer_id),
+    customerName:
+      s.customer_id == null ? null : (s.customer_name ?? "Deleted customer"),
     createdAt: s.created_at,
     reversed: !!s.reversed,
     reversedAt: s.reversed_at ?? null,
@@ -1248,11 +1262,13 @@ export async function getSales(
 // out of stock-sold totals (restoring available stock) and out of reports.
 export async function reverseSale(saleId: number): Promise<void> {
   const db = await open();
-  await db.runAsync(
-    `UPDATE sales SET reversed = 1, reversed_at = ? WHERE id = ?`,
+  // Only once: voiding again would move the void to another day's reports.
+  const res = await db.runAsync(
+    `UPDATE sales SET reversed = 1, reversed_at = ? WHERE id = ? AND reversed = 0`,
     now(),
     saleId,
   );
+  if (res.changes === 0) throw new Error("That sale has already been voided.");
 }
 
 // Total quantity sold per product id (used to net down available stock).

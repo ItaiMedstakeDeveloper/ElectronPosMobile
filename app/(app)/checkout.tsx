@@ -1,8 +1,8 @@
-import React, { useState } from 'react';
+import React, { useMemo, useState } from 'react';
 import { View, Text, StyleSheet, Pressable } from 'react-native';
 import { Ionicons } from '@expo/vector-icons';
 import { Link, useRouter } from 'expo-router';
-import { Screen, Card, TextField } from '@/components/ui';
+import { Screen, Card, Select, TextField } from '@/components/ui';
 import { colors, spacing, radius, currency, toBaseUsd } from '@/theme';
 import { useCart } from '@/context/CartContext';
 import { useData } from '@/context/DataContext';
@@ -23,9 +23,11 @@ const tileColor = (id: string) => TILE_COLORS[Math.abs(hash(id)) % TILE_COLORS.l
 
 type PaymentMethod = 'Cash' | 'EcoCash';
 
+const WALK_IN = ''; // no customer picked
+
 export default function Checkout() {
   const { lines, setQty, remove, subtotal, clear, count } = useCart();
-  const { recordSale, company, printer } = useData();
+  const { recordSale, company, printer, customers } = useData();
   const { user } = useAuth();
   const router = useRouter();
   const [lastSale, setLastSale] = useState<string | null>(null);
@@ -34,6 +36,21 @@ export default function Checkout() {
   const [tendered, setTendered] = useState('');
   const [ecocashNumber, setEcocashNumber] = useState('');
   const [busy, setBusy] = useState(false);
+  const [customerId, setCustomerId] = useState<string>(WALK_IN);
+
+  // Optional: who the sale is for (credit customers, regulars, Top Customers
+  // report). Active customers only, by name.
+  const customerOptions = useMemo(
+    () => [
+      { value: WALK_IN, label: 'Walk-in customer' },
+      ...customers.items
+        .filter((c) => c.status !== 'Not Active' || c.id === customerId)
+        .sort((a, b) => a.name.localeCompare(b.name))
+        .map((c) => ({ value: c.id, label: c.phone ? `${c.name} · ${c.phone}` : c.name })),
+    ],
+    [customers.items, customerId],
+  );
+  const customer = customers.items.find((c) => c.id === customerId) ?? null;
 
   const total = subtotal;
   // `tendered` is typed in the DISPLAY currency (ZiG when selected); convert it
@@ -67,7 +84,7 @@ export default function Checkout() {
         paymentMethod: payment,
         userId: user?.id ?? null,
         userName: user?.name ?? null,
-        customerId: null,
+        customerId: customer ? customer.id : null,
         items: lines.map((l) => ({
           productId: l.product.id,
           name: l.product.name,
@@ -88,6 +105,7 @@ export default function Checkout() {
         date: new Date().toLocaleDateString(),
         time: new Date().toLocaleTimeString(),
         cashier: user?.name ?? null,
+        customer: customer?.name ?? null,
         company: {
           name: company.name,
           address: company.address,
@@ -109,6 +127,7 @@ export default function Checkout() {
       clear();
       setTendered('');
       setEcocashNumber('');
+      setCustomerId(WALK_IN);
       // The sale is saved and the cart cleared: a printing problem is reported
       // as just that, so nobody rings the sale up a second time.
       try {
@@ -194,6 +213,16 @@ export default function Checkout() {
             </View>
           </View>
         ))}
+      </Card>
+
+      {/* Customer (optional) */}
+      <Card>
+        <Select
+          label="Customer (optional)"
+          value={customerId}
+          options={customerOptions}
+          onChange={setCustomerId}
+        />
       </Card>
 
       {/* Payment */}

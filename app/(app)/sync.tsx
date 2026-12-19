@@ -26,6 +26,9 @@ import {
   retryReviewItem,
   stopRetryingReviewItem,
   formatSyncTime,
+  listCloudShops,
+  restoreFromCloud,
+  type CloudShop,
   type CategoryState,
   type ReviewItem,
 } from "@/lib/sync";
@@ -164,6 +167,13 @@ export default function SyncScreen() {
 
       {sync.needsReview.length > 0 && (
         <NeedsReview items={sync.needsReview} canAct={canManageBackup} />
+      )}
+
+      {sync.configured && sync.signedIn && isOnlineOwner && (
+        <RestoreCard
+          pending={Object.values(sync.categories).reduce((n, c) => n + c.pending, 0)}
+          disabled={busy || sync.syncing}
+        />
       )}
     </Screen>
   );
@@ -349,6 +359,99 @@ function AccountCard({
 
 // Online owner only: give other people who registered on this device backup
 // access, or take it away.
+// Bring a shop's online copy onto this phone: after clearing the app's data,
+// reinstalling, or on a new phone. Owner only. Lists the owner's other online
+// shops; picking one replaces this phone's shop data with it.
+function RestoreCard({ pending, disabled }: { pending: number; disabled: boolean }) {
+  const [shops, setShops] = useState<CloudShop[] | null>(null);
+  const [loading, setLoading] = useState(false);
+  const [restoring, setRestoring] = useState<string | null>(null);
+
+  const find = async () => {
+    setLoading(true);
+    const res = await listCloudShops();
+    setLoading(false);
+    if (!res.ok) {
+      notify(res.error, "Restore from online backup");
+      return;
+    }
+    setShops(res.shops);
+  };
+
+  const restore = (shop: CloudShop) => {
+    const lost =
+      pending > 0
+        ? `\n\n${pending} change${pending === 1 ? "" : "s"} made on this phone ${pending === 1 ? "hasn't" : "haven't"} been backed up yet and will be lost.`
+        : "";
+    confirmAction(
+      `Replace everything in this shop on this phone (products, stock, sales, customers, suppliers, orders) with the online copy of "${shop.name}"?${lost}\n\nThis can't be undone.`,
+      async () => {
+        setRestoring(shop.id);
+        const res = await restoreFromCloud(shop);
+        setRestoring(null);
+        setShops(null);
+        notify(
+          res.ok
+            ? `${res.message}\n\nStaff logins, company details and printer settings aren't kept online: set them up again under Users and Accounts Settings.`
+            : res.error,
+          "Restore from online backup",
+        );
+      },
+      "Restore from online backup",
+      "Replace",
+    );
+  };
+
+  return (
+    <Card>
+      <View style={s.accountRow}>
+        <Ionicons name="cloud-download-outline" size={24} color={colors.primary} />
+        <View style={{ flex: 1 }}>
+          <Text style={s.catLabel}>Restore from online backup</Text>
+          <Text style={s.catSub}>
+            After clearing the app's data or reinstalling, or on a new phone:
+            bring your shop's data back from your online account.
+          </Text>
+        </View>
+      </View>
+      {shops === null ? (
+        <Button
+          title={loading ? "Looking…" : "Find my online shops"}
+          icon="search-outline"
+          variant="outline"
+          onPress={find}
+          disabled={loading || disabled || restoring !== null}
+        />
+      ) : shops.length === 0 ? (
+        <Text style={s.noticeText}>
+          No other online shops in this account. This phone already uses the
+          only one.
+        </Text>
+      ) : (
+        <View style={{ gap: spacing.sm, marginTop: spacing.sm }}>
+          {shops.map((shop) => (
+            <View key={shop.id} style={s.restoreRow}>
+              <View style={{ flex: 1 }}>
+                <Text style={s.catLabel}>{shop.name}</Text>
+                <Text style={s.catSub}>
+                  {shop.sales} sale{shop.sales === 1 ? "" : "s"} · online since{" "}
+                  {shop.createdAt.slice(0, 10)}
+                </Text>
+              </View>
+              <Button
+                title={restoring === shop.id ? "Restoring…" : "Restore"}
+                variant="outline"
+                onPress={() => restore(shop)}
+                disabled={disabled || restoring !== null}
+              />
+            </View>
+          ))}
+        </View>
+      )}
+    </Card>
+  );
+}
+
 function BackupAccessCard() {
   const { user } = useAuth();
   const [people, setPeople] = useState<AppUser[]>([]);
@@ -577,6 +680,15 @@ function NeedsReview({
 }
 
 const s = StyleSheet.create({
+  restoreRow: {
+    flexDirection: "row",
+    alignItems: "center",
+    gap: spacing.sm,
+    borderWidth: 1,
+    borderColor: colors.border,
+    borderRadius: radius.md,
+    padding: spacing.sm,
+  },
   headerBtn: {
     width: 44,
     height: 44,

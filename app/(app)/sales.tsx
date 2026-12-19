@@ -13,6 +13,7 @@ import { colors, spacing, radius, currency } from "@/theme";
 import { useData } from "@/context/DataContext";
 import { localDay } from "@/lib/dates";
 import { printReceipt } from "@/lib/printer";
+import { confirmAction, notify } from "@/lib/confirm";
 import type { ReceiptData } from "@/lib/receipt";
 import type { SaleRecord } from "@/db/db";
 
@@ -56,7 +57,7 @@ function rangeFor(key: PeriodKey): [string, string] | null {
 }
 
 export default function Sales() {
-  const { listSales, company, printer } = useData();
+  const { listSales, reverseSale, company, printer } = useData();
   const [period, setPeriod] = useState<PeriodKey>("today");
   const [pickerOpen, setPickerOpen] = useState(false);
   const [sales, setSales] = useState<SaleRecord[]>([]);
@@ -94,6 +95,7 @@ export default function Sales() {
       date: new Date(sale.createdAt).toLocaleDateString(),
       time: new Date(sale.createdAt).toLocaleTimeString(),
       cashier: sale.userName,
+      customer: sale.customerName,
       company: {
         name: company.name,
         address: company.address,
@@ -116,9 +118,40 @@ export default function Sales() {
     setBusyId(sale.id);
     try {
       await printReceipt(receipt, printer.deviceId);
+    } catch (e) {
+      console.error("Reprinting failed", e);
+      notify("The receipt didn't print. Check the printer is on and connected, then try again.");
     } finally {
       setBusyId(null);
     }
+  };
+
+  // Void (reverse) a sale: it stays listed, marked Voided, its items go back
+  // into stock and it drops out of sales totals (the Voids report lists it).
+  const doVoid = (sale: SaleRecord) => {
+    confirmAction(
+      `Void INV-${sale.id} for ${currency(sale.total)}?\n\nIts items go back into stock and it no longer counts as a sale. This can't be undone.`,
+      async () => {
+        setBusyId(sale.id);
+        try {
+          await reverseSale(sale.id);
+          await load();
+          notify(`INV-${sale.id} has been voided.`, "Sale voided");
+        } catch (e) {
+          console.error("Voiding failed", e);
+          notify(
+            e instanceof Error && e.message.includes("already been voided")
+              ? e.message
+              : "The sale could NOT be voided. Please try again.",
+          );
+          await load().catch(() => {});
+        } finally {
+          setBusyId(null);
+        }
+      },
+      "Void sale",
+      "Void",
+    );
   };
 
   return (
@@ -173,7 +206,7 @@ export default function Sales() {
                   <View style={s.rowTitleLine}>
                     <Text style={s.rowTitle}>INV-{sale.id}</Text>
                     {sale.reversed ? (
-                      <Badge text="Reversed" tone="danger" />
+                      <Badge text="Voided" tone="danger" />
                     ) : null}
                   </View>
                   <Text style={s.rowMeta}>
@@ -223,9 +256,19 @@ export default function Sales() {
                     <DetailLine label="Cashier" value={sale.userName} />
                   ) : null}
                   <DetailLine
+                    label="Customer"
+                    value={sale.customerName ?? "Walk-in"}
+                  />
+                  <DetailLine
                     label="Date"
                     value={new Date(sale.createdAt).toLocaleString()}
                   />
+                  {sale.reversed && sale.reversedAt ? (
+                    <DetailLine
+                      label="Voided"
+                      value={new Date(sale.reversedAt).toLocaleString()}
+                    />
+                  ) : null}
 
                   <View style={s.actions}>
                     <Pressable
@@ -242,6 +285,24 @@ export default function Sales() {
                         {busyId === sale.id ? "Working…" : "Reprint"}
                       </Text>
                     </Pressable>
+                    {!sale.reversed ? (
+                      <Pressable
+                        style={[
+                          s.actionBtn,
+                          s.voidBtn,
+                          busyId === sale.id && s.disabled,
+                        ]}
+                        disabled={busyId === sale.id}
+                        onPress={() => doVoid(sale)}
+                      >
+                        <Ionicons
+                          name="close-circle-outline"
+                          size={18}
+                          color={colors.danger}
+                        />
+                        <Text style={s.voidText}>Void</Text>
+                      </Pressable>
+                    ) : null}
                   </View>
                 </View>
               ) : null}
@@ -402,6 +463,8 @@ const s = StyleSheet.create({
   },
   reprintBtn: { backgroundColor: colors.primary },
   reprintText: { color: "#fff", fontWeight: "700", fontSize: 14 },
+  voidBtn: { borderWidth: 1, borderColor: colors.danger },
+  voidText: { color: colors.danger, fontWeight: "700", fontSize: 14 },
   disabled: { opacity: 0.5 },
 
   backdrop: {

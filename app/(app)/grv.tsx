@@ -17,11 +17,13 @@ import {
 } from "@/components/SupplierFields";
 import { colors, spacing, radius, currency } from "@/theme";
 import { useData } from "@/context/DataContext";
+import { localDay } from "@/lib/dates";
 import { notify } from "@/lib/confirm";
 import { LineItemsEditor, lineItemsTotal } from "@/components/LineItemsEditor";
 import type { LineItem, GRV as GRVType } from "@/data/mockData";
 
-const today = () => new Date().toISOString().slice(0, 10);
+// The phone's own date (the UTC date is yesterday until 2am in Zimbabwe).
+const today = () => localDay();
 const pad = (n: number) => String(n).padStart(4, "0");
 
 export default function GRV() {

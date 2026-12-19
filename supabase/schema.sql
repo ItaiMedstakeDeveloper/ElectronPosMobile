@@ -222,12 +222,15 @@ create table if not exists public.sale_items (
 create table if not exists public.stock_adjustments (
   sync_id     uuid primary key,
   shop_id     uuid not null references public.shops (id) on delete cascade,
-  product_id  uuid not null references public.products (sync_id),
+  product_id  uuid references public.products (sync_id),  -- null once the product is deleted
   type        text not null,          -- 'add' (received) | 'writeoff'
   quantity    numeric not null,       -- always positive
   note        text,
   created_at  text
 );
+
+-- Older versions required a product; a deleted product now keeps its history.
+alter table public.stock_adjustments alter column product_id drop not null;
 
 -- ---------------------------------------------------------------- history
 create table if not exists public.sync_history (

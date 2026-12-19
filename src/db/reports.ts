@@ -418,3 +418,82 @@ export async function getPurchasesBySupplier(r: Range): Promise<SupplierPurchase
     credit: num(x.credit),
   }));
 }
+
+// ------------------------------------------------------------- valuation
+
+export type ValuedProduct = {
+  name: string;
+  sku: string;
+  category: string;
+  qty: number; // on hand: opening + received (GRV) − sold, as Available Inventory shows
+  cost: number;
+  price: number;
+  costValue: number; // qty × cost (0 when qty isn't positive)
+  retailValue: number; // qty × price (0 when qty isn't positive)
+};
+
+export type CategoryValue = { name: string; products: number; costValue: number; retailValue: number };
+
+export type Valuation = {
+  products: ValuedProduct[]; // in stock, highest cost value first
+  categories: CategoryValue[]; // highest cost value first
+  totalCost: number;
+  totalRetail: number;
+  units: number;
+  negative: ValuedProduct[]; // sold more than recorded: left out of the totals
+  noCost: ValuedProduct[]; // in stock with no cost price: valued at 0
+};
+
+// What the stock on hand is worth today, at each product's current cost and
+// selling price. Products at zero or below count for nothing.
+export async function getInventoryValuation(): Promise<Valuation> {
+  const db = await activeDb();
+  const rows = await db.getAllAsync<any>(
+    `SELECT p.name, p.sku, p.cost, p.price, p.stock,
+            COALESCE(c.name, 'Uncategorised') AS category,
+            COALESCE(r.received, 0) AS received,
+            COALESCE(s.sold, 0) AS sold
+       FROM products p
+       LEFT JOIN categories c ON c.id = p.categoryId
+       LEFT JOIN (SELECT product_id, SUM(quantity) AS received
+                    FROM stocks WHERE product_id IS NOT NULL GROUP BY product_id) r
+              ON r.product_id = p.id
+       LEFT JOIN (SELECT si.product_id, SUM(si.quantity) AS sold
+                    FROM sale_items si JOIN sales sa ON sa.id = si.sale_id
+                   WHERE si.product_id IS NOT NULL AND sa.reversed = 0
+                   GROUP BY si.product_id) s
+              ON s.product_id = p.id`,
+  );
+  const all: ValuedProduct[] = rows.map((x) => {
+    const qty = num(x.stock) + num(x.received) - num(x.sold);
+    const counted = Math.max(0, qty);
+    return {
+      name: x.name,
+      sku: x.sku ?? '',
+      category: x.category,
+      qty,
+      cost: num(x.cost),
+      price: num(x.price),
+      costValue: counted * num(x.cost),
+      retailValue: counted * num(x.price),
+    };
+  });
+  const products = all.filter((p) => p.qty > 0).sort((a, b) => b.costValue - a.costValue || a.name.localeCompare(b.name));
+  const byCat = new Map<string, CategoryValue>();
+  for (const p of products) {
+    const c = byCat.get(p.category) ?? { name: p.category, products: 0, costValue: 0, retailValue: 0 };
+    c.products++;
+    c.costValue += p.costValue;
+    c.retailValue += p.retailValue;
+    byCat.set(p.category, c);
+  }
+  return {
+    products,
+    categories: [...byCat.values()].sort((a, b) => b.costValue - a.costValue),
+    totalCost: products.reduce((n, p) => n + p.costValue, 0),
+    totalRetail: products.reduce((n, p) => n + p.retailValue, 0),
+    units: products.reduce((n, p) => n + p.qty, 0),
+    negative: all.filter((p) => p.qty < 0).sort((a, b) => a.qty - b.qty),
+    noCost: products.filter((p) => p.cost <= 0),
+  };
+}

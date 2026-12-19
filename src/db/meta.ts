@@ -1,5 +1,6 @@
 import * as SQLite from "expo-sqlite";
 import { hashPassword, verifyPassword } from "@/lib/hash";
+import { localDay } from "@/lib/dates";
 import type { AppUser } from "@/data/mockData";
 import { UUID_SQL } from "@/db/syncSchema";
 
@@ -37,7 +38,7 @@ export async function closeMeta(): Promise<void> {
   metaPromise = null;
 }
 
-const today = () => new Date().toISOString().slice(0, 10);
+const today = () => localDay(); // the phone's own date, not UTC's
 
 const normEmail = (email?: string | null): string | null => {
   const v = (email ?? "").trim().toLowerCase();
@@ -110,7 +111,9 @@ export async function initMeta(): Promise<void> {
 // only unique on this device). Rows uploaded from a shop's file are tagged with
 // it.
 async function ensureShopSyncIds(db: SQLite.SQLiteDatabase): Promise<void> {
-  const cols = await db.getAllAsync<{ name: string }>("PRAGMA table_info(shops)");
+  const cols = await db.getAllAsync<{ name: string }>(
+    "PRAGMA table_info(shops)",
+  );
   if (!cols.some((c) => c.name === "sync_id")) {
     await db.execAsync("ALTER TABLE shops ADD COLUMN sync_id TEXT");
   }
@@ -199,10 +202,14 @@ async function isDemoOwner(row: { email: string | null; password: string }) {
 }
 
 // The first real owner registered on this device (lowest id), or null.
-async function firstRealOwnerId(db: SQLite.SQLiteDatabase): Promise<string | null> {
-  const rows = await db.getAllAsync<{ id: number; email: string | null; password: string }>(
-    "SELECT id, email, password FROM owners WHERE active = 1 ORDER BY id",
-  );
+async function firstRealOwnerId(
+  db: SQLite.SQLiteDatabase,
+): Promise<string | null> {
+  const rows = await db.getAllAsync<{
+    id: number;
+    email: string | null;
+    password: string;
+  }>("SELECT id, email, password FROM owners WHERE active = 1 ORDER BY id");
   for (const r of rows) if (!(await isDemoOwner(r))) return String(r.id);
   return null;
 }
@@ -262,7 +269,8 @@ export async function getBackupAccessIds(ownerId: string): Promise<string[]> {
   const raw = (await getMetaSettings())[BACKUP_ACCESS_KEY];
   try {
     const saved = JSON.parse(raw || "{}");
-    if (String(saved?.owner) !== ownerId || !Array.isArray(saved?.ids)) return [];
+    if (String(saved?.owner) !== ownerId || !Array.isArray(saved?.ids))
+      return [];
     return saved.ids.map(String);
   } catch {
     return [];
@@ -294,10 +302,16 @@ export async function ownerIdByEmail(email: string): Promise<string | null> {
 
 // Switch the demo owner off once a real owner exists (at start-up, and right
 // after the first owner registers).
-export async function retireDemoOwner(db?: SQLite.SQLiteDatabase): Promise<void> {
+export async function retireDemoOwner(
+  db?: SQLite.SQLiteDatabase,
+): Promise<void> {
   const conn = db ?? (await openMeta());
   if (!(await realOwnerExists(conn))) return;
-  const demo = await conn.getFirstAsync<{ id: number; email: string | null; password: string }>(
+  const demo = await conn.getFirstAsync<{
+    id: number;
+    email: string | null;
+    password: string;
+  }>(
     "SELECT id, email, password FROM owners WHERE active = 1 AND email = ?",
     DEMO_OWNER_EMAIL,
   );
@@ -380,7 +394,10 @@ const PASSWORD_TRIES_KEY = "owner_password_tries";
 export async function getPasswordTries(): Promise<PasswordTries> {
   try {
     const t = JSON.parse((await getMetaSettings())[PASSWORD_TRIES_KEY] || "{}");
-    return { failed: Number(t.failed) || 0, lockedUntil: Number(t.lockedUntil) || 0 };
+    return {
+      failed: Number(t.failed) || 0,
+      lockedUntil: Number(t.lockedUntil) || 0,
+    };
   } catch {
     return { failed: 0, lockedUntil: 0 };
   }
@@ -390,11 +407,104 @@ export async function setPasswordTries(t: PasswordTries): Promise<void> {
   await setMetaSetting(PASSWORD_TRIES_KEY, JSON.stringify(t));
 }
 
+// ---- Login attempts ----
+// Wrong passwords / passcodes per login (an email or phone number), saved so
+// closing the app doesn't reset them. After FREE_LOGIN_TRIES, each further try
+// must wait: 30s, then double each time, up to an hour. A cashier passcode is a
+// short number, so without this it could simply be guessed.
+//
+// A count starts again after a quiet hour: no wrong try for an hour after the
+// last one, and after its wait ended. So a burst of wrong guesses can't keep
+// someone locked out for good, and sitting out a wait doesn't earn free tries.
+// Only counts that have started again are ever cleared away: trying lots of
+// made-up logins can't push a real one out of the list and reset it.
+const LOGIN_TRIES_KEY = "login_tries";
+const FREE_LOGIN_TRIES = 5;
+const LOGIN_RESET_MS = 3600 * 1000;
+type LoginTry = { failed: number; lockedUntil: number; last?: number };
+type LoginTries = Record<string, LoginTry>;
+
+// Still counting: less than a quiet hour since the last wrong try / its wait.
+const isLive = (t: LoginTry, now: number) =>
+  now - Math.max(t.lockedUntil, t.last ?? 0) < LOGIN_RESET_MS;
+
+// Counts written while the clock was ahead (it has since been put back) would
+// wait until the clock catches up: maybe days. No wait is ever over an hour,
+// so bring them back to at most an hour from now. The count itself is kept:
+// moving the clock back must not earn free tries. True if any changed.
+function bringBackFromFuture(all: LoginTries, now: number): boolean {
+  let changed = false;
+  for (const t of Object.values(all)) {
+    if (t.lockedUntil - now > LOGIN_RESET_MS || (t.last ?? 0) > now) {
+      t.lockedUntil = Math.min(t.lockedUntil, now + LOGIN_RESET_MS);
+      t.last = Math.min(t.last ?? now, now);
+      changed = true;
+    }
+  }
+  return changed;
+}
+
+async function readLoginTries(): Promise<LoginTries> {
+  try {
+    const t = JSON.parse((await getMetaSettings())[LOGIN_TRIES_KEY] || "{}");
+    return t && typeof t === "object" ? t : {};
+  } catch {
+    return {};
+  }
+}
+
+// Seconds `login` must still wait before another try (0 = may try now).
+export async function loginWaitSeconds(login: string): Promise<number> {
+  const all = await readLoginTries();
+  const now = Date.now();
+  if (bringBackFromFuture(all, now)) {
+    await setMetaSetting(LOGIN_TRIES_KEY, JSON.stringify(all));
+  }
+  const entry = all[login];
+  return entry ? Math.max(0, Math.ceil((entry.lockedUntil - now) / 1000)) : 0;
+}
+
+export async function recordLoginFailure(login: string): Promise<void> {
+  const all = await readLoginTries();
+  const now = Date.now();
+  bringBackFromFuture(all, now);
+  // Keep the list small: clear every count that has started again.
+  for (const k of Object.keys(all)) if (!isLive(all[k], now)) delete all[k];
+  const failed = (all[login]?.failed ?? 0) + 1;
+  const wait =
+    failed < FREE_LOGIN_TRIES
+      ? 0
+      : Math.min(30 * 2 ** (failed - FREE_LOGIN_TRIES), 3600);
+  all[login] = { failed, lockedUntil: now + wait * 1000, last: now };
+  await setMetaSetting(LOGIN_TRIES_KEY, JSON.stringify(all));
+}
+
+export async function clearLoginFailures(login: string): Promise<void> {
+  const all = await readLoginTries();
+  if (!(login in all)) return;
+  delete all[login];
+  await setMetaSetting(LOGIN_TRIES_KEY, JSON.stringify(all));
+}
+
+// Has someone (other than the old demo login) registered as an owner here?
+export async function hasRealOwner(): Promise<boolean> {
+  return realOwnerExists(await openMeta());
+}
+
+// A database file name the app itself would make (pos_meta.db,
+// electronpos.db, shop_<id>.db): letters, digits, _ and -, then ".db". No
+// folders, so a name can never point outside the app's SQLite folder: a
+// tampered backup can't make the app open, overwrite or delete other files.
+export const isSafeDbFile = (name: unknown): name is string =>
+  typeof name === "string" && /^[A-Za-z0-9_-]{1,64}\.db$/.test(name);
+
 // ---- Shops registry ----
+// Shops whose file name isn't safe (only possible from a tampered backup) are
+// left out.
 export async function listShops(): Promise<Shop[]> {
   const db = await openMeta();
   const rows = await db.getAllAsync<any>("SELECT * FROM shops ORDER BY id ASC");
-  return rows.map(mapShop);
+  return rows.filter((r) => isSafeDbFile(r.db_file)).map(mapShop);
 }
 
 export async function getShop(id: string): Promise<Shop | null> {
@@ -403,7 +513,7 @@ export async function getShop(id: string): Promise<Shop | null> {
     "SELECT * FROM shops WHERE id = ?",
     Number(id),
   );
-  return row ? mapShop(row) : null;
+  return row && isSafeDbFile(row.db_file) ? mapShop(row) : null;
 }
 
 // The active shop id, falling back to the default shop (then the first shop) if

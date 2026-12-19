@@ -67,16 +67,36 @@ type AuthState = {
   refreshBackupAccess: () => void;
   signInAdmin: (email: string, password: string) => Promise<SignInResult>;
   signInCashier: (phone: string, passcode: string) => Promise<SignInResult>;
+  // Register an owner (admin). Once the device has one, an existing owner
+  // must approve with their email + password (`approver`).
   register: (input: {
     name: string;
     email: string;
     phone: string;
     password: string;
+    approver?: { email: string; password: string };
   }) => Promise<SignInResult>;
   signOut: () => void;
 };
 
 const AuthContext = createContext<AuthState | null>(null);
+
+// Login attempts are counted per email / phone (meta.recordLoginFailure).
+const emailLogin = (email: string) => `email:${email.trim().toLowerCase()}`;
+const phoneLogin = (phone: string) => `phone:${phone.trim()}`;
+
+const waitText = (sec: number) =>
+  sec >= 90 ? `${Math.ceil(sec / 60)} minutes` : `${sec} seconds`;
+
+const lockedOut = (sec: number): Err => ({
+  ok: false,
+  error: `Too many wrong attempts. Try again in ${waitText(sec)}.`,
+});
+
+// Count a wrong attempt; never let a failure to save it break the login.
+const countFailure = (login: string) =>
+  meta.recordLoginFailure(login).catch((e) => console.warn('Could not count the login attempt', e));
+const clearFailures = (login: string) => meta.clearLoginFailures(login).catch(() => {});
 
 export function AuthProvider({ children }: { children: React.ReactNode }) {
   const [user, setUser] = useState<AppUser | null>(null);
@@ -195,12 +215,19 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
         if (!email.trim() || !password) {
           return { ok: false, error: 'Enter your email and password.' };
         }
+        const login = emailLogin(email);
         try {
+          const wait = await meta.loginWaitSeconds(login).catch(() => 0);
+          if (wait > 0) return lockedOut(wait);
           // Global owner (admin) first, then a manager of the active shop.
           const authed =
             (await meta.authenticateOwner(email, password)) ??
             (await db.authenticateManager(email, password));
-          if (!authed) return { ok: false, error: 'Invalid email or password.' };
+          if (!authed) {
+            await countFailure(login);
+            return { ok: false, error: 'Invalid email or password.' };
+          }
+          await clearFailures(login);
           enter(authed, email, password);
           return { ok: true, user: authed };
         } catch (e) {
@@ -212,9 +239,16 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
         if (!phone.trim() || !passcode) {
           return { ok: false, error: 'Enter your phone number and passcode.' };
         }
+        const login = phoneLogin(phone);
         try {
+          const wait = await meta.loginWaitSeconds(login).catch(() => 0);
+          if (wait > 0) return lockedOut(wait);
           const authed = await db.authenticateCashier(phone, passcode);
-          if (!authed) return { ok: false, error: 'Invalid phone number or passcode.' };
+          if (!authed) {
+            await countFailure(login);
+            return { ok: false, error: 'Invalid phone number or passcode.' };
+          }
+          await clearFailures(login);
           enter(authed);
           return { ok: true, user: authed };
         } catch (e) {
@@ -222,13 +256,32 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
           return { ok: false, error: 'Could not sign in. Please try again.' };
         }
       },
-      register: async ({ name, email, phone, password }) => {
+      register: async ({ name, email, phone, password, approver }) => {
         if (!name.trim()) return { ok: false, error: 'Enter your name.' };
         if (!email.trim()) return { ok: false, error: 'Enter your email.' };
         if (password.length < 6) {
           return { ok: false, error: 'Password must be at least 6 characters.' };
         }
         try {
+          // Anyone may register the device's first owner. After that a new
+          // owner (a full administrator) needs an existing owner's approval,
+          // so nobody holding the till can just make themselves admin.
+          await meta.retireDemoOwner(); // the old demo login can't approve anyone
+          if (await meta.hasRealOwner()) {
+            if (!approver?.email.trim() || !approver.password) {
+              return { ok: false, error: "Enter an existing owner's email and password to approve this account." };
+            }
+            // Counted apart from the owner's own sign-in, so wrong guesses
+            // here can't lock the owner out of the back office.
+            const login = `approve:${emailLogin(approver.email)}`;
+            const wait = await meta.loginWaitSeconds(login).catch(() => 0);
+            if (wait > 0) return lockedOut(wait);
+            if (!(await meta.authenticateOwner(approver.email, approver.password))) {
+              await countFailure(login);
+              return { ok: false, error: "That isn't an owner's email and password." };
+            }
+            await clearFailures(login);
+          }
           if (await db.staffEmailExists(email)) {
             return { ok: false, error: 'That email is already used by a staff login. Use a different email.' };
           }

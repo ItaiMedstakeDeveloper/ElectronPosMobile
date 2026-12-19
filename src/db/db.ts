@@ -2,6 +2,7 @@ import * as SQLite from "expo-sqlite";
 import { Platform } from "react-native";
 import * as seed from "@/data/mockData";
 import { hashPassword, verifyPassword } from "@/lib/hash";
+import { dayRange, localDay } from "@/lib/dates";
 import { getMetaSettings, setMetaSetting, listShops } from "@/db/meta";
 import {
   SYNC_TABLES,
@@ -81,7 +82,9 @@ export async function closeActiveDb(): Promise<void> {
   dbPromise = null;
 }
 
-const today = () => new Date().toISOString().slice(0, 10);
+// Today in the phone's own time zone (the UTC date is yesterday until 2am in
+// Zimbabwe).
+const today = () => localDay();
 const now = () => new Date().toISOString();
 
 // Add a column to an existing table only if it isn't already present. Safe to
@@ -239,7 +242,7 @@ export async function initDb() {
       status TEXT NOT NULL DEFAULT 'pending',
       created_at TEXT,
       updated_at TEXT,
-      FOREIGN KEY (supplier_id) REFERENCES suppliers(id) ON DELETE CASCADE
+      FOREIGN KEY (supplier_id) REFERENCES suppliers(id) ON DELETE SET NULL -- a deleted supplier keeps its orders
     );
     CREATE TABLE IF NOT EXISTS purchase_order_item (
       id INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -284,12 +287,12 @@ export async function initDb() {
     );
     CREATE TABLE IF NOT EXISTS stock_adjustments (
       id INTEGER PRIMARY KEY AUTOINCREMENT,
-      product_id INTEGER NOT NULL,
+      product_id INTEGER,           -- NULL once the product is deleted
       type TEXT NOT NULL,           -- 'add' (received) | 'writeoff'
       quantity INTEGER NOT NULL,    -- always positive
       note TEXT,                    -- description (add) / reason (writeoff)
       created_at TEXT,
-      FOREIGN KEY (product_id) REFERENCES products(id) ON DELETE CASCADE
+      FOREIGN KEY (product_id) REFERENCES products(id) ON DELETE SET NULL -- history outlives the product
     );
   `);
 
@@ -519,9 +522,13 @@ export async function updateProduct(
   p: Omit<Product, "id">,
 ): Promise<void> {
   const db = await open();
+  // Stock is left alone: it only changes through stock moves (add, write-off)
+  // and sync. Writing back the screen's copy could undo a change made since
+  // it was loaded (another till's sale arriving by sync, say), and the sync
+  // trigger would then upload that difference as a real stock movement.
   await db.runAsync(
     `UPDATE products SET name = ?, sku = ?, categoryId = ?, description = ?, cost = ?, price = ?,
-       unit = ?, taxGroup = ?, stock = ?, reorderLevel = ? WHERE id = ?`,
+       unit = ?, taxGroup = ?, reorderLevel = ? WHERE id = ?`,
     p.name,
     p.sku,
     Number(p.categoryId),
@@ -530,7 +537,6 @@ export async function updateProduct(
     p.price,
     p.unit,
     p.taxGroup,
-    p.stock,
     p.reorderLevel,
     Number(id),
   );
@@ -718,11 +724,29 @@ export async function addGRV(
   opts?: {
     purchaseOrderId?: string | null;
     supplierInvoiceNumber?: string | null;
+    // Receiving a purchase order: mark it received in the same transaction,
+    // so the goods can't be added twice (both happen, or neither).
+    receivePurchaseOrder?: boolean;
   },
 ): Promise<void> {
   const db = await open();
   const stamp = today();
   await db.withTransactionAsync(async () => {
+    if (opts?.receivePurchaseOrder && opts.purchaseOrderId) {
+      const po = await db.getFirstAsync<{ status: string }>(
+        "SELECT status FROM purchase_orders WHERE id = ?",
+        Number(opts.purchaseOrderId),
+      );
+      if (!po) throw new Error("That purchase order no longer exists.");
+      if (po.status === "received") {
+        throw new Error("That purchase order has already been received.");
+      }
+      await db.runAsync(
+        "UPDATE purchase_orders SET status = 'received', updated_at = ? WHERE id = ?",
+        stamp,
+        Number(opts.purchaseOrderId),
+      );
+    }
     const res = await db.runAsync(
       `INSERT INTO g_r_v_s
           (supplier_id, purchase_order_id, grn_date, payment_method, total, supplier_invoicenumber, status, created_at, updated_at)
@@ -792,13 +816,6 @@ export async function getStockLevels(): Promise<Record<string, StockLevel>> {
   return map;
 }
 
-export async function getTotalStockValue(): Promise<number> {
-  const db = await open();
-  const row = await db.getFirstAsync<{ v: number }>(
-    "SELECT COALESCE(SUM(total_cost), 0) AS v FROM stocks",
-  );
-  return Number(row?.v ?? 0);
-}
 
 // ---- Purchase Orders ----
 // The header maps onto the Laravel `purchase_orders` migration and each line
@@ -1186,8 +1203,8 @@ export async function getSales(
   to?: string,
 ): Promise<SaleRecord[]> {
   const db = await open();
-  const where = from && to ? `WHERE ${dayClause} BETWEEN ? AND ?` : "";
-  const params = from && to ? [from, to] : [];
+  const where = from && to ? `WHERE ${inPeriod}` : "";
+  const params = from && to ? periodArgs(from, to) : [];
   const sales = await db.getAllAsync<any>(
     `SELECT id, subtotal, tax, total, amount_paid, change, payment_method,
                 user_name, created_at, reversed, reversed_at
@@ -1298,8 +1315,12 @@ export async function writeOffStock(
       note ?? null,
       now(),
     );
+    // Not clamped at 0: on hand is this figure + GRVs received - sold, so
+    // writing off stock that came in on a GRV takes this figure below 0
+    // while what's on hand stays at or above it. (The screen refuses to
+    // write off more than is on hand.)
     await db.runAsync(
-      "UPDATE products SET stock = MAX(0, stock - ?) WHERE id = ?",
+      "UPDATE products SET stock = stock - ? WHERE id = ?",
       quantity,
       Number(productId),
     );
@@ -1420,8 +1441,10 @@ export async function getInventoryValuation(): Promise<InventoryValuation> {
       qty,
       cost: p.cost,
       price: p.price,
-      costValue: qty * p.cost,
-      retailValue: qty * p.price,
+      // Negative stock (sold more than received) counts for nothing, as on the
+      // Inventory Valuation report.
+      costValue: Math.max(0, qty) * p.cost,
+      retailValue: Math.max(0, qty) * p.price,
     };
   });
   return {
@@ -1459,8 +1482,14 @@ export async function getStockReport(): Promise<StockRow[]> {
     .sort((a, b) => Number(b.low) - Number(a.low) || a.qty - b.qty);
 }
 
-// A day filter: created_at is a full ISO timestamp, so compare the date prefix.
-const dayClause = "substr(created_at, 1, 10)";
+// A period filter. created_at is a UTC timestamp, so a local day runs from its
+// midnight to the next, as UTC times (a sale at 01:30 belongs to that day, not
+// the one before, as comparing the UTC date would have it).
+const inPeriod = "created_at >= ? AND created_at < ?";
+function periodArgs(from: string, to: string): string[] {
+  const r = dayRange(from, to);
+  return [r.startIso, r.endIso];
+}
 
 export type SalesByProductRow = { name: string; qty: number; revenue: number };
 export async function getSalesByProduct(
@@ -1476,11 +1505,10 @@ export async function getSalesByProduct(
     `SELECT si.product_name AS name, SUM(si.quantity) AS qty, SUM(si.line_total) AS revenue
          FROM sale_items si
          JOIN sales s ON s.id = si.sale_id
-         WHERE substr(s.created_at, 1, 10) BETWEEN ? AND ? AND s.reversed = 0
+         WHERE s.created_at >= ? AND s.created_at < ? AND s.reversed = 0
          GROUP BY si.product_name
          ORDER BY revenue DESC`,
-    from,
-    to,
+    ...periodArgs(from, to),
   );
   const mapped: SalesByProductRow[] = rows.map((r) => ({
     name: r.name,
@@ -1508,9 +1536,8 @@ export async function getTaxReport(
   const row = await db.getFirstAsync<any>(
     `SELECT COALESCE(SUM(subtotal),0) AS net, COALESCE(SUM(tax),0) AS tax,
                 COALESCE(SUM(total),0) AS gross, COUNT(*) AS n
-         FROM sales WHERE ${dayClause} BETWEEN ? AND ? AND reversed = 0`,
-    from,
-    to,
+         FROM sales WHERE ${inPeriod} AND reversed = 0`,
+    ...periodArgs(from, to),
   );
   return {
     net: Number(row?.net) || 0,
@@ -1531,21 +1558,22 @@ export type ZReport = {
 };
 export async function getZReport(date: string): Promise<ZReport> {
   const db = await open();
+  const day = periodArgs(date, date);
   const totals = await db.getFirstAsync<any>(
     `SELECT COUNT(*) AS n, COALESCE(SUM(subtotal),0) AS net,
                 COALESCE(SUM(tax),0) AS tax, COALESCE(SUM(total),0) AS gross
-         FROM sales WHERE ${dayClause} = ? AND reversed = 0`,
-    date,
+         FROM sales WHERE ${inPeriod} AND reversed = 0`,
+    ...day,
   );
   const byPayment = await db.getAllAsync<any>(
     `SELECT payment_method AS method, COALESCE(SUM(total),0) AS total, COUNT(*) AS count
-         FROM sales WHERE ${dayClause} = ? AND reversed = 0 GROUP BY payment_method`,
-    date,
+         FROM sales WHERE ${inPeriod} AND reversed = 0 GROUP BY payment_method`,
+    ...day,
   );
   const byCashier = await db.getAllAsync<any>(
     `SELECT COALESCE(user_name,'Unknown') AS name, COALESCE(SUM(total),0) AS total, COUNT(*) AS count
-         FROM sales WHERE ${dayClause} = ? AND reversed = 0 GROUP BY user_name`,
-    date,
+         FROM sales WHERE ${inPeriod} AND reversed = 0 GROUP BY user_name`,
+    ...day,
   );
   return {
     date,

@@ -131,7 +131,6 @@ export function DataProvider({ children }: { children: React.ReactNode }) {
         Record<string, db.StockLevel>
     >({});
     const [soldQty, setSoldQty] = useState<Record<string, number>>({});
-    const [totalStockValue, setTotalStockValue] = useState(0);
     const [currencyCode, setCurrencyCode] = useState<CurrencyCode>("USD");
     const [exchangeRate, setExchangeRate] = useState(1);
     const backend = useRef<"sqlite" | "memory">("memory");
@@ -149,13 +148,11 @@ export function DataProvider({ children }: { children: React.ReactNode }) {
     // Stock is derived from the `stocks` ledger, so it must be recomputed whenever
     // GRVs change.
     const reloadStock = async () => {
-        const [levels, value, sold] = await Promise.all([
+        const [levels, sold] = await Promise.all([
             db.getStockLevels(),
-            db.getTotalStockValue(),
             db.getSoldQuantities(),
         ]);
         setStockLevels(levels);
-        setTotalStockValue(value);
         setSoldQty(sold);
     };
     const reloadGrvs = async () => {
@@ -185,7 +182,9 @@ export function DataProvider({ children }: { children: React.ReactNode }) {
     const recordSale = async (sale: db.SaleInput) => {
         const id = await db.recordSale(sale);
         kickSync(); // upload the sale within seconds when online
-        await reloadStock();
+        // The sale is saved: a failed stock refresh mustn't look like a failed
+        // sale (the cashier would ring it up again).
+        await reloadStock().catch(console.error);
         return id;
     };
     const listSales = async (from?: string, to?: string) => {
@@ -212,13 +211,15 @@ export function DataProvider({ children }: { children: React.ReactNode }) {
     }) => {
         const total = items.reduce((n, i) => n + i.qty * i.unitCost, 0);
         if (backend.current === "sqlite") {
+            // One transaction: the GRV and the order's "received" status are
+            // saved together, and an order already received is refused.
             await db.addGRV(
                 { supplierId: po.supplierId, date, paymentMethod: po.paymentMethod, items, total },
-                { purchaseOrderId: po.id, supplierInvoiceNumber },
+                { purchaseOrderId: po.id, supplierInvoiceNumber, receivePurchaseOrder: true },
             );
-            await db.updatePurchaseOrderStatus(po.id, "received");
-            await reloadGrvs(); // reloads GRVs + stock
-            await reloadPos();
+            // Saved by now: a failed refresh isn't a failed receive.
+            await reloadGrvs().catch(console.error); // reloads GRVs + stock
+            await reloadPos().catch(console.error);
         } else {
             setGrvz((prev) => [
                 {
@@ -258,7 +259,7 @@ export function DataProvider({ children }: { children: React.ReactNode }) {
         } else {
             setProds((prev) =>
                 prev.map((p) =>
-                    p.id === product.id ? { ...p, stock: Math.max(0, p.stock - quantity) } : p,
+                    p.id === product.id ? { ...p, stock: p.stock - quantity } : p,
                 ),
             );
         }
@@ -288,7 +289,7 @@ export function DataProvider({ children }: { children: React.ReactNode }) {
             try {
                 await db.initDb();
                 backend.current = "sqlite";
-                const [c, p, cu, su, g, po, levels, value, sold, settings] = await Promise.all([
+                const [c, p, cu, su, g, po, levels, sold, settings] = await Promise.all([
                     db.getCategories(),
                     db.getProducts(),
                     db.getCustomers(),
@@ -296,7 +297,6 @@ export function DataProvider({ children }: { children: React.ReactNode }) {
                     db.getGRVs(),
                     db.getPurchaseOrders(),
                     db.getStockLevels(),
-                    db.getTotalStockValue(),
                     db.getSoldQuantities(),
                     db.getAppSettings(),
                 ]);
@@ -320,7 +320,6 @@ export function DataProvider({ children }: { children: React.ReactNode }) {
                     setGrvz(g);
                     setPos(po);
                     setStockLevels(levels);
-                    setTotalStockValue(value);
                     setSoldQty(sold);
                     setCurrencyCode(code);
                     setExchangeRate(rate);
@@ -534,6 +533,13 @@ export function DataProvider({ children }: { children: React.ReactNode }) {
     const availableStock = (product: Product) =>
         product.stock + (stockLevels[product.id]?.received ?? 0) - (soldQty[product.id] ?? 0);
 
+    // Stock on hand at cost price, as on the Inventory Valuation report: a
+    // product at zero or below counts for nothing.
+    const totalStockValue = prods.reduce(
+        (sum, p) => sum + Math.max(0, availableStock(p)) * (Number(p.cost) || 0),
+        0,
+    );
+
     // Request notification permission + set up the channel once, on mount.
     useEffect(() => {
         initNotifications().finally(() => setNotifReady(true));
@@ -595,7 +601,6 @@ export function DataProvider({ children }: { children: React.ReactNode }) {
             sups,
             grvz,
             stockLevels,
-            totalStockValue,
             soldQty,
             pos,
             employees,

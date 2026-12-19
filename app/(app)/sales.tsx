@@ -11,6 +11,7 @@ import { Ionicons } from "@expo/vector-icons";
 import { Screen, Card, Badge } from "@/components/ui";
 import { colors, spacing, radius, currency } from "@/theme";
 import { useData } from "@/context/DataContext";
+import { localDay } from "@/lib/dates";
 import { printReceipt } from "@/lib/printer";
 import type { ReceiptData } from "@/lib/receipt";
 import type { SaleRecord } from "@/db/db";
@@ -25,10 +26,10 @@ const PERIODS: { key: PeriodKey; label: string; icon: any }[] = [
   { key: "all", label: "All time", icon: "infinite-outline" },
 ];
 
-// Date prefixes (yyyy-mm-dd) computed in UTC to match how sales.created_at is
-// stored (new Date().toISOString()). Returns [from, to] or null for "all time".
+// Local days (yyyy-mm-dd) in the phone's own time zone; the sales query turns
+// them into UTC times. Returns [from, to] or null for "all time".
 function rangeFor(key: PeriodKey): [string, string] | null {
-  const iso = (d: Date) => d.toISOString().slice(0, 10);
+  const iso = localDay; // the phone's own days, not UTC
   const now = new Date();
   const today = iso(now);
   switch (key) {
@@ -36,18 +37,16 @@ function rangeFor(key: PeriodKey): [string, string] | null {
       return [today, today];
     case "yesterday": {
       const y = new Date(now);
-      y.setUTCDate(y.getUTCDate() - 1);
+      y.setDate(y.getDate() - 1);
       return [iso(y), iso(y)];
     }
     case "last7": {
       const s = new Date(now);
-      s.setUTCDate(s.getUTCDate() - 6);
+      s.setDate(s.getDate() - 6);
       return [iso(s), today];
     }
     case "month": {
-      const first = new Date(
-        Date.UTC(now.getUTCFullYear(), now.getUTCMonth(), 1),
-      );
+      const first = new Date(now.getFullYear(), now.getMonth(), 1);
       return [iso(first), today];
     }
     case "all":

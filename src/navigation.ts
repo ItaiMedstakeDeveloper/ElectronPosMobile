@@ -120,7 +120,8 @@ export const navSections: NavSection[] = [
     icon: "bar-chart-outline",
     children: [
       {
-        label: "View Reports",
+        // Z report, tax (VAT), sales by product, stock & reorder.
+        label: "Z Report & Tax",
         href: "/reports",
         icon: "stats-chart-outline",
       },
@@ -133,6 +134,11 @@ export const navSections: NavSection[] = [
         label: "Stock Reports",
         href: "/stock-reports",
         icon: "cube-outline",
+      },
+      {
+        label: "Inventory Valuation",
+        href: "/inventory-valuation",
+        icon: "wallet-outline",
       },
     ],
   },
@@ -183,8 +189,7 @@ export function canAccess(role: UserRole | null, pathname: string): boolean {
     return role === "admin";
   // Single-shop mode for now: nobody opens the Shops screen. Was:
   //   return role === "admin";
-  if (pathname === "/shops" || pathname.startsWith("/shops/"))
-    return false;
+  if (pathname === "/shops" || pathname.startsWith("/shops/")) return false;
   if (pathname === "/backup" || pathname.startsWith("/backup/"))
     return role === "admin";
   // Sync Data can turn off online backup and drop held records: owner only.

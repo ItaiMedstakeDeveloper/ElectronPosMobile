@@ -72,24 +72,31 @@ const DAY = 86400;
 // Small tolerance for minor clock differences between issuer and device.
 const IAT_SKEW_SEC = 3600;
 
-// Verify a licence token for a device at a given time (epoch seconds).
-export function verifyLicense(token: string, deviceId: string, nowSec: number): LicenseCheck {
+// The contents of a genuinely signed token, whatever the date or device; null
+// if the token isn't one of ours.
+export function readLicense(token: string): LicensePayload | null {
   try {
     const trimmed = (token || '').trim();
     const dot = trimmed.indexOf('.');
-    if (dot <= 0) return { status: 'invalid' };
+    if (dot <= 0) return null;
     const msg = base64ToBytes(trimmed.slice(0, dot));
     const sig = base64ToBytes(trimmed.slice(dot + 1));
     const pub = base64ToBytes(LICENSE_PUBLIC_KEY_B64);
-    if (msg.length === 0 || sig.length !== 64 || pub.length !== 32) return { status: 'invalid' };
-
-    const ok = nacl.sign.detached.verify(msg, sig, pub);
-    if (!ok) return { status: 'invalid' };
-
+    if (msg.length === 0 || sig.length !== 64 || pub.length !== 32) return null;
+    if (!nacl.sign.detached.verify(msg, sig, pub)) return null;
     const payload = JSON.parse(bytesToUtf8(msg)) as LicensePayload;
-    if (!payload || typeof payload.exp !== 'number' || typeof payload.did !== 'string') {
-      return { status: 'invalid' };
-    }
+    if (!payload || typeof payload.exp !== 'number' || typeof payload.did !== 'string') return null;
+    return payload;
+  } catch {
+    return null;
+  }
+}
+
+// Verify a licence token for a device at a given time (epoch seconds).
+export function verifyLicense(token: string, deviceId: string, nowSec: number): LicenseCheck {
+  try {
+    const payload = readLicense(token);
+    if (!payload) return { status: 'invalid' };
     if (payload.did !== deviceId) return { status: 'wrong-device', payload };
 
     if (typeof payload.iat === 'number' && nowSec < payload.iat - IAT_SKEW_SEC) {

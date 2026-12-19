@@ -1,8 +1,9 @@
 import React, { createContext, useContext, useEffect, useMemo, useRef, useState } from 'react';
 import { AppState } from 'react-native';
 import * as db from '@/db/db';
+import { localDay } from '@/lib/dates';
 import { getDeviceId } from '@/lib/device';
-import { verifyLicense, type LicenseCheck } from '@/lib/license/verify';
+import { readLicense, verifyLicense, type LicenseCheck } from '@/lib/license/verify';
 import { notifyLicenseExpiring } from '@/lib/notifications';
 
 // Enforces the offline monthly licence. On boot, on foreground resume, and
@@ -63,7 +64,13 @@ export function LicenseProvider({ children }: { children: React.ReactNode }) {
   // Read the clock, and never let it move backwards past the recorded
   // high-water mark (Date.now() is UTC epoch time, so timezone/DST changes
   // never move it backwards; only manual clock tampering does).
-  const monotonicNowSec = async (floorSec = 0): Promise<number> => {
+  //
+  // The mark is capped at `capSec`: one second past the expiry of the key the
+  // device has (see capFor). Past that the key is expired whatever the clock
+  // says, so winding the clock back can't revive it, yet a clock set years
+  // ahead by mistake can't push the mark there: once the clock is put right,
+  // a new key (expiring later) activates normally.
+  const monotonicNowSec = async (capSec: number, floorSec = 0): Promise<number> => {
     const nowSec = Math.floor(Date.now() / 1000);
     let lastSeen = 0;
     try {
@@ -72,16 +79,36 @@ export function LicenseProvider({ children }: { children: React.ReactNode }) {
     } catch {
       /* ignore */
     }
-    const effective = Math.max(nowSec, lastSeen, floorSec);
-    // Advance the high-water mark.
-    if (effective > lastSeen) {
+    // No genuine key on the device: nothing to cap against. Leave the mark
+    // as it is (writing min(…, 0) would wipe it) and use the clock.
+    if (capSec <= 0) return Math.max(nowSec, floorSec);
+    const effective = Math.max(nowSec, Math.min(lastSeen, capSec), floorSec);
+    // Advance the high-water mark (or bring one recorded before the cap back
+    // down to it).
+    const mark = Math.min(effective, capSec);
+    if (mark !== lastSeen && (mark > lastSeen || lastSeen > capSec)) {
       try {
-        await db.setAppSetting('license_lastseen', String(effective));
+        await db.setAppSetting('license_lastseen', String(mark));
       } catch {
         /* ignore */
       }
     }
     return effective;
+  };
+
+  // The cap for the mark: just past the expiry of a genuine key; 0 (no mark)
+  // when the device has none.
+  const capFor = (token: string): number => {
+    const payload = token ? readLicense(token) : null;
+    return payload ? payload.exp + 1 : 0;
+  };
+
+  const storedToken = async (): Promise<string> => {
+    try {
+      return (await db.getAppSettings())['license_token'] || '';
+    } catch {
+      return '';
+    }
   };
 
   const applyCheck = (check: LicenseCheck) => {
@@ -118,7 +145,7 @@ export function LicenseProvider({ children }: { children: React.ReactNode }) {
   // foreground resume, 15-min interval) from firing it repeatedly.
   const maybeNotifyExpiring = async (daysLeft: number | null) => {
     if (daysLeft == null || daysLeft < 0 || daysLeft > EXPIRY_WARN_DAYS) return;
-    const todayKey = new Date().toISOString().slice(0, 10);
+    const todayKey = localDay();
     try {
       const settings = await db.getAppSettings();
       if (settings['license_expiry_notified_on'] === todayKey) return;
@@ -155,7 +182,7 @@ export function LicenseProvider({ children }: { children: React.ReactNode }) {
       setCustomer(null);
       return;
     }
-    const nowSec = await monotonicNowSec();
+    const nowSec = await monotonicNowSec(capFor(token));
     if (!mountedRef.current) return;
     const check = verifyLicense(token, id, nowSec);
     applyCheck(check);
@@ -200,7 +227,9 @@ export function LicenseProvider({ children }: { children: React.ReactNode }) {
   const activate = async (token: string): Promise<ActivateResult> => {
     const id = deviceId || (await getDeviceId());
     setDeviceId(id);
-    const nowSec = await monotonicNowSec();
+    // Judged by the mark the current key allows: a later-expiring key is never
+    // refused because of a clock that was once set too far ahead.
+    const nowSec = await monotonicNowSec(capFor(await storedToken()));
     const check = verifyLicense(token, id, nowSec);
     if (check.status !== 'active') {
       // Reflect why it failed in the UI, but do not persist a bad/expired key.
@@ -212,10 +241,27 @@ export function LicenseProvider({ children }: { children: React.ReactNode }) {
     } catch {
       return { ok: false, error: 'Could not save the licence on this device. Please try again.' };
     }
-    if (typeof check.payload.iat === 'number') {
-      await monotonicNowSec(check.payload.iat);
+    // The mark for the new key: now, or its issue time if later, and never
+    // earlier than the mark already here (so re-entering a key with the clock
+    // wound back can't move the mark back and stretch the key). Capped at the
+    // new key's expiry, as every mark is (see monotonicNowSec).
+    let lastSeen = 0;
+    try {
+      lastSeen = Number((await db.getAppSettings())['license_lastseen']) || 0;
+    } catch {
+      /* none recorded */
     }
-    applyCheck(check);
+    const fresh = Math.max(
+      Math.floor(Date.now() / 1000),
+      check.payload.iat || 0,
+      Math.min(lastSeen, check.payload.exp + 1),
+    );
+    try {
+      await db.setAppSetting('license_lastseen', String(fresh));
+    } catch {
+      /* the next check records it */
+    }
+    applyCheck(verifyLicense(token, id, fresh));
     return { ok: true };
   };
 

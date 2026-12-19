@@ -4,12 +4,14 @@ import { Ionicons } from "@expo/vector-icons";
 import { Screen, Card, Button } from "@/components/ui";
 import { colors, spacing, radius, currency } from "@/theme";
 import { useData } from "@/context/DataContext";
+import { localDay } from "@/lib/dates";
 import * as db from "@/db/db";
 import { exportPdf, reportDocument, escapeHtml } from "@/lib/pdf";
 
 type Period = "today" | "week" | "month";
 
-const iso = (d: Date) => d.toISOString().slice(0, 10);
+// Days in the phone's own time zone (not UTC).
+const iso = localDay;
 
 export default function Reports() {
   const { company, tax: taxRate } = useData();

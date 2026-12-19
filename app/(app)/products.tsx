@@ -5,6 +5,7 @@ import { Screen, Card, Badge, Button, FormModal, TextField, Select } from '@/com
 import { colors, spacing, radius, currency } from '@/theme';
 import { useData } from '@/context/DataContext';
 import { useCart } from '@/context/CartContext';
+import { useAuth, isBackOffice } from '@/context/AuthContext';
 import { confirmAction, notify } from '@/lib/confirm';
 import type { Product } from '@/data/mockData';
 
@@ -40,6 +41,10 @@ type StockAction = 'add' | 'writeoff';
 export default function Products() {
   const { products, categories, availableStock, addStock, writeOffStock, currencyCode, exchangeRate } = useData();
   const { add: addToCart } = useCart();
+  // Cashiers only pick products to sell: no editing, deleting, stock moves or
+  // cost prices.
+  const { role } = useAuth();
+  const canManage = isBackOffice(role);
   const [query, setQuery] = useState('');
   const [cat, setCat] = useState<string | null>(null);
   const { width } = useWindowDimensions();
@@ -228,7 +233,7 @@ export default function Products() {
     <Screen
       title="Products"
       subtitle={`${filtered.length} of ${products.items.length} items`}
-      action={<Button title="Add" icon="add" onPress={openAdd} />}
+      action={canManage ? <Button title="Add" icon="add" onPress={openAdd} /> : undefined}
     >
       <View style={s.searchWrap}>
         <Ionicons name="search" size={18} color={colors.textMuted} />
@@ -262,22 +267,28 @@ export default function Products() {
                     {p.sku ? `${p.sku} · ${catName(p.categoryId)}` : catName(p.categoryId)}
                   </Text>
                 </Pressable>
-                <Pressable style={s.iconBtn} onPress={() => openEdit(p)}>
-                  <Ionicons name="create-outline" size={18} color={colors.primary} />
-                </Pressable>
-                <Pressable
-                  style={s.iconBtn}
-                  onPress={() => confirmAction(`Delete "${p.name}"?`, () => products.remove(p.id))}
-                >
-                  <Ionicons name="trash-outline" size={18} color={colors.danger} />
-                </Pressable>
+                {canManage ? (
+                  <>
+                    <Pressable style={s.iconBtn} onPress={() => openEdit(p)}>
+                      <Ionicons name="create-outline" size={18} color={colors.primary} />
+                    </Pressable>
+                    <Pressable
+                      style={s.iconBtn}
+                      onPress={() => confirmAction(`Delete "${p.name}"?`, () => products.remove(p.id))}
+                    >
+                      <Ionicons name="trash-outline" size={18} color={colors.danger} />
+                    </Pressable>
+                  </>
+                ) : null}
               </View>
               <View style={s.prodFooter}>
                 <View style={s.priceBlock}>
-                  <View style={s.priceRow}>
-                    <Text style={s.priceTag}>Cost</Text>
-                    <Text style={s.costValue}>{currency(p.cost)}</Text>
-                  </View>
+                  {canManage ? (
+                    <View style={s.priceRow}>
+                      <Text style={s.priceTag}>Cost</Text>
+                      <Text style={s.costValue}>{currency(p.cost)}</Text>
+                    </View>
+                  ) : null}
                   <View style={s.priceRow}>
                     <Text style={s.priceTag}>Sell</Text>
                     <Text style={s.price}>{currency(p.price)}</Text>
@@ -288,16 +299,18 @@ export default function Products() {
                   tone={low ? 'danger' : 'muted'}
                 />
               </View>
-              <View style={s.stockActions}>
-                <Pressable style={[s.stockBtn, s.addStockBtn]} onPress={() => openStock(p, 'add')}>
-                  <Ionicons name="add-circle-outline" size={16} color="#fff" />
-                  <Text style={s.addStockText}>Add Stock</Text>
-                </Pressable>
-                <Pressable style={[s.stockBtn, s.writeOffBtn]} onPress={() => openStock(p, 'writeoff')}>
-                  <Ionicons name="remove-circle-outline" size={16} color={colors.danger} />
-                  <Text style={s.writeOffText}>Write Off</Text>
-                </Pressable>
-              </View>
+              {canManage ? (
+                <View style={s.stockActions}>
+                  <Pressable style={[s.stockBtn, s.addStockBtn]} onPress={() => openStock(p, 'add')}>
+                    <Ionicons name="add-circle-outline" size={16} color="#fff" />
+                    <Text style={s.addStockText}>Add Stock</Text>
+                  </Pressable>
+                  <Pressable style={[s.stockBtn, s.writeOffBtn]} onPress={() => openStock(p, 'writeoff')}>
+                    <Ionicons name="remove-circle-outline" size={16} color={colors.danger} />
+                    <Text style={s.writeOffText}>Write Off</Text>
+                  </Pressable>
+                </View>
+              ) : null}
             </Card>
           );
         })}

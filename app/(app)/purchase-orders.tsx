@@ -12,12 +12,14 @@ import {
 } from "@/components/ui";
 import { colors, spacing, radius, currency } from "@/theme";
 import { useData } from "@/context/DataContext";
+import { localDay } from "@/lib/dates";
 import { notify } from "@/lib/confirm";
 import { shareViaWhatsApp, shareViaEmail } from "@/lib/share";
 import { LineItemsEditor, lineItemsTotal } from "@/components/LineItemsEditor";
 import type { LineItem, PurchaseOrder } from "@/data/mockData";
 
-const today = () => new Date().toISOString().slice(0, 10);
+// The phone's own date (the UTC date is yesterday until 2am in Zimbabwe).
+const today = () => localDay();
 
 export default function PurchaseOrders() {
   const { purchaseOrders, suppliers, products, company, receivePurchaseOrder } =
@@ -118,6 +120,14 @@ export default function PurchaseOrders() {
       setReceivePO(null);
       notify(
         "Goods received. Stock updated and the purchase order marked received.",
+      );
+    } catch (e: any) {
+      // Nothing was saved (it's one transaction), so trying again is safe.
+      console.error("Receiving the purchase order failed", e);
+      notify(
+        /already been received|no longer exists/.test(String(e?.message))
+          ? e.message
+          : "Could not receive the goods. Nothing was saved; please try again.",
       );
     } finally {
       setReceiving(false);

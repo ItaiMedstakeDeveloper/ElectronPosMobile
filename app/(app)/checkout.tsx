@@ -56,7 +56,9 @@ export default function Checkout() {
 
     setBusy(true);
     try {
-      const saleId = await recordSale({
+      let saleId: number;
+      try {
+        saleId = await recordSale({
         subtotal,
         tax: 0,
         total,
@@ -74,6 +76,12 @@ export default function Checkout() {
           unitPrice: l.product.price,
         })),
       });
+      } catch (e) {
+        // Not saved: keep the cart so the cashier can simply try again.
+        console.error('Saving the sale failed', e);
+        notify("The sale could NOT be saved, so it hasn't gone through. The cart is still here: try again.");
+        return;
+      }
       const receiptNo = 'INV-' + saleId;
       const receipt: ReceiptData = {
         receiptNo,
@@ -101,7 +109,14 @@ export default function Checkout() {
       clear();
       setTendered('');
       setEcocashNumber('');
-      await printReceipt(receipt, printer.deviceId);
+      // The sale is saved and the cart cleared: a printing problem is reported
+      // as just that, so nobody rings the sale up a second time.
+      try {
+        await printReceipt(receipt, printer.deviceId);
+      } catch (e) {
+        console.error('Printing the receipt failed', e);
+        notify(`Sale ${receiptNo} is saved, but the receipt didn't print. You can reprint it from Sales.`);
+      }
       router.replace('/cart');
     } finally {
       setBusy(false);

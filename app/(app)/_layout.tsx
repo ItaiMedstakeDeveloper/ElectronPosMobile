@@ -54,7 +54,15 @@ export default function AppLayout() {
   // users who are actually licensed.
   //   • Licensed   -> allowed straight through.
   //   • Unlicensed -> activation wall (must enter a licence key).
-  if (licenseStatus !== "loading" && licenseStatus !== "active") {
+  // Still checking: wait (a spinner), never let the POS through meanwhile.
+  if (licenseStatus === "loading") {
+    return (
+      <View style={[s.root, s.centered]}>
+        <ActivityIndicator color={colors.primary} />
+      </View>
+    );
+  }
+  if (licenseStatus !== "active") {
     return <Redirect href={"/license" as any} />;
   }
 

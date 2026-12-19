@@ -4,12 +4,14 @@ import { Ionicons } from '@expo/vector-icons';
 import { Screen, Card, Button, FormModal, TextField, Select } from '@/components/ui';
 import { colors, spacing, radius, currency } from '@/theme';
 import { useData } from '@/context/DataContext';
+import { localDay } from "@/lib/dates";
 import { notify } from '@/lib/confirm';
 import { shareViaWhatsApp, shareViaEmail } from '@/lib/share';
 import { LineItemsEditor, lineItemsTotal } from '@/components/LineItemsEditor';
 import type { LineItem, Quote } from '@/data/mockData';
 
-const today = () => new Date().toISOString().slice(0, 10);
+// The phone's own date (the UTC date is yesterday until 2am in Zimbabwe).
+const today = () => localDay();
 
 export default function QuoteCustomers() {
   const { quotes, customers, products, tax, company } = useData();

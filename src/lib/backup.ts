@@ -13,6 +13,7 @@ import { pauseSync } from "@/lib/sync";
 const PRESERVE_LICENSE_ON_RESTORE = true;
 const PRESERVED_KEYS = [
   "device_id",
+  "device_phone", // which phone device_id belongs to (src/lib/device.ts)
   "license_token",
   "license_lastseen",
 ];
@@ -120,12 +121,25 @@ async function restoreBackupNow(uri: string): Promise<RestoreResult> {
     if (!env || env.format !== "electronpos-backup" || !env.databases) {
       return { ok: false, error: "That file isn't an Electron POS backup." };
     }
+    // Every file name must be one the app would make (no folders, no "..")
+    // and every entry real data, checked before anything is written: a
+    // tampered backup could otherwise overwrite files outside the SQLite
+    // folder.
+    const entries = Object.entries(env.databases as Record<string, unknown>);
+    if (
+      entries.length === 0 ||
+      !entries.some(([name]) => name === META_DB) ||
+      entries.some(([name, b64]) => !meta.isSafeDbFile(name) || typeof b64 !== "string" || !b64)
+    ) {
+      return { ok: false, error: "That backup file is damaged or has been changed, so it wasn't restored." };
+    }
 
     // Snapshot this device's identity/licence before we overwrite meta.
     const preserved: Record<string, string> = {};
     if (PRESERVE_LICENSE_ON_RESTORE) {
       const current = await meta.getMetaSettings();
-      for (const k of PRESERVED_KEYS) if (current[k] != null) preserved[k] = current[k];
+      // One this device doesn't have is cleared, never taken from the backup.
+      for (const k of PRESERVED_KEYS) preserved[k] = current[k] ?? "";
     }
 
     // Release open connections so the files can be replaced.

@@ -32,7 +32,111 @@ export const SYNC_TABLES = [
 export type SyncTable = (typeof SYNC_TABLES)[number];
 
 // 1 = sync ids, outbox triggers. 2 = stock movement tracking (below).
-const SCHEMA_VERSION = 2;
+// 3 = deleting a product / supplier keeps its stock adjustments / purchase
+//     orders (foreign keys rebuilt from ON DELETE CASCADE to SET NULL).
+const SCHEMA_VERSION = 3;
+
+// Tables whose foreign key used to delete them with their parent. Each is
+// rebuilt once to its current shape (as in db.ts initDb), keeping its rows.
+const SET_NULL_REBUILDS: { table: SyncTable; column: string; create: string }[] = [
+  {
+    table: "stock_adjustments",
+    column: "product_id",
+    create: `CREATE TABLE stock_adjustments__new (
+      id INTEGER PRIMARY KEY AUTOINCREMENT,
+      product_id INTEGER,
+      type TEXT NOT NULL,
+      quantity INTEGER NOT NULL,
+      note TEXT,
+      created_at TEXT,
+      sync_id TEXT,
+      FOREIGN KEY (product_id) REFERENCES products(id) ON DELETE SET NULL
+    )`,
+  },
+  {
+    table: "purchase_orders",
+    column: "supplier_id",
+    create: `CREATE TABLE purchase_orders__new (
+      id INTEGER PRIMARY KEY AUTOINCREMENT,
+      supplier_id INTEGER,
+      purchaseorder_date TEXT NOT NULL,
+      payment_method TEXT NOT NULL DEFAULT 'Credit',
+      expected_date TEXT,
+      delivery_instructions TEXT,
+      supplier_invoicenumber TEXT,
+      total REAL NOT NULL DEFAULT 0,
+      status TEXT NOT NULL DEFAULT 'pending',
+      created_at TEXT,
+      updated_at TEXT,
+      sync_id TEXT,
+      FOREIGN KEY (supplier_id) REFERENCES suppliers(id) ON DELETE SET NULL
+    )`,
+  },
+];
+
+async function needsSetNullRebuild(
+  db: SQLite.SQLiteDatabase,
+  table: string,
+  column: string,
+): Promise<boolean> {
+  const fks = await db.getAllAsync<{ from: string; on_delete: string }>(
+    `PRAGMA foreign_key_list(${table})`,
+  );
+  const fk = fks.find((f) => f.from === column);
+  const cols = await db.getAllAsync<{ name: string; notnull: number }>(
+    `PRAGMA table_info(${table})`,
+  );
+  const notNull = cols.some((c) => c.name === column && c.notnull === 1);
+  return notNull || (!!fk && fk.on_delete.toUpperCase() !== "SET NULL");
+}
+
+// Rebuild the tables in SET_NULL_REBUILDS that still have the old foreign key:
+// SQLite can't change one in place. Rows (and their sync ids) are copied as
+// they are and nothing is queued for upload (the sync triggers are put back
+// only after the copy). Foreign keys are off meanwhile, as SQLite requires,
+// so dropping the old table doesn't cascade.
+async function rebuildSetNullForeignKeys(db: SQLite.SQLiteDatabase): Promise<void> {
+  const todo: typeof SET_NULL_REBUILDS = [];
+  for (const r of SET_NULL_REBUILDS) {
+    if (await needsSetNullRebuild(db, r.table, r.column)) todo.push(r);
+  }
+  await db.execAsync("PRAGMA foreign_keys = OFF");
+  try {
+    await db.withTransactionAsync(async () => {
+      for (const r of todo) {
+        const t = r.table;
+        await db.execAsync(`DROP TABLE IF EXISTS ${t}__new; ${r.create};`);
+        const oldCols = await db.getAllAsync<{ name: string; type: string }>(
+          `PRAGMA table_info(${t})`,
+        );
+        const newCols = new Set(
+          (await db.getAllAsync<{ name: string }>(`PRAGMA table_info(${t}__new)`)).map((c) => c.name),
+        );
+        // Keep any column a later version added that the definition above lacks.
+        for (const c of oldCols) {
+          if (!newCols.has(c.name)) {
+            await db.execAsync(`ALTER TABLE ${t}__new ADD COLUMN "${c.name}" ${c.type}`);
+          }
+        }
+        const cols = oldCols.map((c) => `"${c.name}"`).join(", ");
+        await db.execAsync(`
+          INSERT INTO ${t}__new (${cols}) SELECT ${cols} FROM ${t};
+          DROP TABLE ${t};
+          ALTER TABLE ${t}__new RENAME TO ${t};
+          CREATE UNIQUE INDEX IF NOT EXISTS idx_${t}_sync_id ON ${t}(sync_id);
+          ${triggerSql(t)}
+        `);
+      }
+      await db.runAsync("UPDATE sync_control SET schema_version = 3 WHERE id = 1");
+    });
+  } catch (e) {
+    // Rolled back: the tables are as they were and the app works as before.
+    // Tried again at the next start.
+    console.warn("Could not rebuild the foreign keys (will retry)", e);
+  } finally {
+    await db.execAsync("PRAGMA foreign_keys = ON");
+  }
+}
 
 // A random version-4 UUID generated inside SQLite (the same text format
 // Postgres' uuid type accepts).
@@ -242,6 +346,7 @@ export async function ensureSyncSchema(
       await db.runAsync("UPDATE sync_control SET schema_version = 2 WHERE id = 1");
     });
   }
+  if (version < 3) await rebuildSetNullForeignKeys(db);
 }
 
 // After a backup was restored over this shop's file. The file's sync state is

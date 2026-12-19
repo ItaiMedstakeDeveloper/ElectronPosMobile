@@ -4,17 +4,24 @@ import * as meta from '@/db/meta';
 import type { AppUser, UserRole } from '@/data/mockData';
 import { getOnlineOwnerId, linkCloudAccount } from '@/lib/sync';
 
-// Is this the shop's online owner (getOnlineOwnerId)? Only they manage online
-// backup.
-async function isOnlineOwner(user: AppUser): Promise<boolean> {
-  if (user.role !== 'admin') return false; // managers and cashiers never own the shop online
+type BackupRole = { owner: boolean; access: boolean };
+const NO_BACKUP_ROLE: BackupRole = { owner: false, access: false };
+
+// `user`'s part in online backup: the shop's online owner (getOnlineOwnerId),
+// someone that owner gave backup access (meta.setBackupAccess), or neither.
+// Null if it couldn't be checked (the settings database busy, say): the
+// caller keeps what it had rather than taking the controls away.
+async function backupRole(user: AppUser): Promise<BackupRole | null> {
+  if (user.role !== 'admin') return NO_BACKUP_ROLE; // managers and cashiers never own the shop online
   try {
-    return user.id === (await getOnlineOwnerId());
+    const ownerId = await getOnlineOwnerId();
+    if (!ownerId) return NO_BACKUP_ROLE;
+    if (user.id === ownerId) return { owner: true, access: true };
+    const access = (await meta.getBackupAccessIds(ownerId)).includes(user.id);
+    return { owner: false, access };
   } catch (e) {
-    // Rare (the settings database busy, say). Logged so it isn't a mystery
-    // why backup controls are missing; logging in again checks again.
-    console.warn('Could not check the online owner', e);
-    return false;
+    console.warn('Could not check the backup role', e);
+    return null;
   }
 }
 
@@ -49,6 +56,11 @@ type AuthState = {
   role: Role | null;
   // The signed-in user is the shop's online owner (manages online backup).
   isOnlineOwner: boolean;
+  // The online owner, or someone they gave backup access: can retry / stop
+  // retrying held records and turn backup back on with the owner's password.
+  canManageBackup: boolean;
+  // Re-check isOnlineOwner / canManageBackup (after access changes).
+  refreshBackupAccess: () => void;
   signInAdmin: (email: string, password: string) => Promise<SignInResult>;
   signInCashier: (phone: string, passcode: string) => Promise<SignInResult>;
   register: (input: {
@@ -65,22 +77,35 @@ const AuthContext = createContext<AuthState | null>(null);
 export function AuthProvider({ children }: { children: React.ReactNode }) {
   const [user, setUser] = useState<AppUser | null>(null);
   const [onlineOwner, setOnlineOwner] = useState(false);
+  const [backupAccess, setBackupAccess] = useState(false);
   // Bumped on every sign-in / sign-out, so a slow owner check from an earlier
   // login can't apply to whoever is signed in now.
   const loginSeq = useRef(0);
+  // Who is signed in right now, for checks started later (refreshBackupAccess
+  // may be called from a screen holding an older copy of this context).
+  const userRef = useRef<AppUser | null>(null);
 
-  // Sign `authed` in straight away. Whether they're the online owner may need
-  // the internet (reading the backup session), so it's worked out afterwards;
-  // if they are, the backup controls appear and online backup is linked.
+  // Work out the backup role of `authed`. May need the internet (reading the
+  // backup session), so it runs after sign-in, never holding it up.
+  const checkBackupRole = (authed: AppUser, seq: number, link?: { email: string; password: string }) => {
+    void (async () => {
+      const role = await backupRole(authed);
+      if (seq !== loginSeq.current || !role) return;
+      setOnlineOwner(role.owner);
+      setBackupAccess(role.access);
+      if (link) linkOwnerInBackground(role.owner, link.email, link.password);
+    })();
+  };
+
+  // Sign `authed` in straight away; if they're the online owner, the backup
+  // controls appear shortly after and online backup is linked.
   const enter = (authed: AppUser, email?: string, password?: string) => {
     const seq = ++loginSeq.current;
+    userRef.current = authed;
     setOnlineOwner(false);
+    setBackupAccess(false);
     setUser(authed);
-    void isOnlineOwner(authed).then((owner) => {
-      if (seq !== loginSeq.current) return;
-      setOnlineOwner(owner);
-      if (email && password) linkOwnerInBackground(owner, email, password);
-    });
+    checkBackupRole(authed, seq, email && password ? { email, password } : undefined);
   };
 
   const value = useMemo<AuthState>(
@@ -88,6 +113,11 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
       user,
       role: user?.role ?? null,
       isOnlineOwner: onlineOwner,
+      canManageBackup: backupAccess,
+      refreshBackupAccess: () => {
+        const current = userRef.current;
+        if (current) checkBackupRole(current, loginSeq.current);
+      },
       signInAdmin: async (email, password) => {
         if (!email.trim() || !password) {
           return { ok: false, error: 'Enter your email and password.' };
@@ -145,11 +175,13 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
       },
       signOut: () => {
         loginSeq.current++;
+        userRef.current = null;
         setUser(null);
         setOnlineOwner(false);
+        setBackupAccess(false);
       },
     }),
-    [user, onlineOwner]
+    [user, onlineOwner, backupAccess]
   );
 
   return <AuthContext.Provider value={value}>{children}</AuthContext.Provider>;

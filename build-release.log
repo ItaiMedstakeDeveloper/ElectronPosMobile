@@ -31,10 +31,10 @@
 > Task :expo-gradle-plugin:expo-autolinking-plugin:processResources UP-TO-DATE
 > Task :expo-gradle-plugin:expo-autolinking-plugin:classes UP-TO-DATE
 > Task :expo-gradle-plugin:expo-autolinking-plugin:jar UP-TO-DATE
-> Task :gradle-plugin:react-native-gradle-plugin:checkKotlinGradlePluginConfigurationErrors SKIPPED
 > Task :expo-module-gradle-plugin:checkKotlinGradlePluginConfigurationErrors SKIPPED
 > Task :expo-module-gradle-plugin:pluginDescriptors UP-TO-DATE
 > Task :expo-module-gradle-plugin:processResources UP-TO-DATE
+> Task :gradle-plugin:react-native-gradle-plugin:checkKotlinGradlePluginConfigurationErrors SKIPPED
 > Task :gradle-plugin:react-native-gradle-plugin:compileKotlin UP-TO-DATE
 > Task :gradle-plugin:react-native-gradle-plugin:compileJava NO-SOURCE
 > Task :gradle-plugin:react-native-gradle-plugin:pluginDescriptors UP-TO-DATE
@@ -222,28 +222,31 @@ env: export EXPO_PUBLIC_SUPABASE_URL EXPO_PUBLIC_SUPABASE_ANON_KEY EXPO_PUBLIC_S
 Starting Metro Bundler
 warning: Bundler cache is empty, rebuilding (this may take a minute)
 Android node_modules\expo-router\entry.js ????????????????  0.0% (0/1)
-| (node:30916) Warning: The 'NO_COLOR' env is ignored due to the 'FORCE_COLOR' env being set.
+| (node:23260) Warning: The 'NO_COLOR' env is ignored due to the 'FORCE_COLOR' env being set.
 | (Use `node --trace-warnings ...` to show where the warning was created)
-Android node_modules\expo-router\entry.js ???????????????? 19.8% ( 54/126)
-| (node:31536) Warning: The 'NO_COLOR' env is ignored due to the 'FORCE_COLOR' env being set.
+Android node_modules\expo-router\entry.js ???????????????? 16.0% ( 4/13)
+| (node:31164) Warning: The 'NO_COLOR' env is ignored due to the 'FORCE_COLOR' env being set.
 | (Use `node --trace-warnings ...` to show where the warning was created)
-| (node:9892) Warning: The 'NO_COLOR' env is ignored due to the 'FORCE_COLOR' env being set.
+| (node:8708) Warning: The 'NO_COLOR' env is ignored due to the 'FORCE_COLOR' env being set.
 | (Use `node --trace-warnings ...` to show where the warning was created)
-| (node:26400) Warning: The 'NO_COLOR' env is ignored due to the 'FORCE_COLOR' env being set.
+| (node:7856) Warning: The 'NO_COLOR' env is ignored due to the 'FORCE_COLOR' env being set.
 | (Use `node --trace-warnings ...` to show where the warning was created)
-| (node:13292) Warning: The 'NO_COLOR' env is ignored due to the 'FORCE_COLOR' env being set.
+| (node:10268) Warning: The 'NO_COLOR' env is ignored due to the 'FORCE_COLOR' env being set.
 | (Use `node --trace-warnings ...` to show where the warning was created)
-| (node:11972) Warning: The 'NO_COLOR' env is ignored due to the 'FORCE_COLOR' env being set.
+| (node:26520) Warning: The 'NO_COLOR' env is ignored due to the 'FORCE_COLOR' env being set.
 | (Use `node --trace-warnings ...` to show where the warning was created)
-| (node:32460) Warning: The 'NO_COLOR' env is ignored due to the 'FORCE_COLOR' env being set.
+| (node:17272) Warning: The 'NO_COLOR' env is ignored due to the 'FORCE_COLOR' env being set.
 | (Use `node --trace-warnings ...` to show where the warning was created)
-| (node:25132) Warning: The 'NO_COLOR' env is ignored due to the 'FORCE_COLOR' env being set.
+| (node:7296) Warning: The 'NO_COLOR' env is ignored due to the 'FORCE_COLOR' env being set.
+Android node_modules\expo-router\entry.js ???????????????? 16.0% ( 78/246)
 | (Use `node --trace-warnings ...` to show where the warning was created)
-Android node_modules\expo-router\entry.js ???????????????? 51.4% (316/498)
-Android node_modules\expo-router\entry.js ???????????????? 57.6% (626/829)
-Android node_modules\expo-router\entry.js ???????????????? 90.5% (1057/1111)
+Android node_modules\expo-router\entry.js ???????????????? 56.4% (413/560)
+Android node_modules\expo-router\entry.js ???????????????? 77.2% (723/830)
+Android node_modules\expo-router\entry.js ???????????????? 92.7% (1072/1140)
+Android node_modules\expo-router\entry.js ???????????????? 99.9% (1323/1323)
 Android node_modules\expo-router\entry.js ???????????????? 99.9% (1324/1324)
-Android Bundled 20512ms node_modules\expo-router\entry.js (1324 modules)
+Android Bundled 25622ms node_modules\expo-router\entry.js (1324 modules)
+Android node_modules\expo-router\entry.js ???????????????? 99.9% (1324/1324)
 Writing bundle output to: android\app\build\generated\assets\createBundleReleaseJsAndAssets\index.android.bundle
 Writing sourcemap output to: android\app\build\intermediates\sourcemaps\react\release\index.android.bundle.packager.map
 Copying 45 asset files
@@ -485,16 +488,6 @@ Done writing sourcemap output
 > Task :react-native-screens:mergeReleaseResources UP-TO-DATE
 > Task :react-native-screens:verifyReleaseResources UP-TO-DATE
 > Task :react-native-screens:assembleRelease UP-TO-DATE
-> Task :app:processApplicationManifestReleaseForBundle UP-TO-DATE
-> Task :app:bundleReleaseResources UP-TO-DATE
-> Task :app:buildReleasePreBundle
-> Task :app:configureReleaseDependencies UP-TO-DATE
-> Task :app:parseReleaseIntegrityConfig UP-TO-DATE
-> Task :app:packageReleaseBundle
-> Task :app:signReleaseBundle
-> Task :app:produceReleaseBundleIdeListingFile
-> Task :app:createReleaseBundleListingFileRedirect UP-TO-DATE
-> Task :app:bundleRelease
 
 [Incubating] Problems report is available at: file:///C:/Users/itai/Desktop/ElectronPosMobile/android/build/reports/problems/problems-report.html
 
@@ -504,5 +497,5 @@ You can use '--warning-mode all' to show the individual deprecation warnings and
 
 For more on this, please refer to https://docs.gradle.org/8.14.3/userguide/command_line_interface.html#sec:command_line_warnings in the Gradle documentation.
 
-BUILD SUCCESSFUL in 1m 29s
-353 actionable tasks: 26 executed, 327 up-to-date
+BUILD SUCCESSFUL in 2m 25s
+344 actionable tasks: 22 executed, 322 up-to-date

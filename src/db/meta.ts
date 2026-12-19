@@ -230,6 +230,59 @@ export async function isActiveOwnerId(id: string): Promise<boolean> {
   return (row?.c ?? 0) > 0;
 }
 
+// Everyone who registered on this device and can log in (not the old demo
+// account), oldest first.
+export async function listOwnerAccounts(): Promise<AppUser[]> {
+  const db = await openMeta();
+  const rows = await db.getAllAsync<any>(
+    "SELECT * FROM owners WHERE active = 1 ORDER BY id",
+  );
+  const out: AppUser[] = [];
+  for (const r of rows) if (!(await isDemoOwner(r))) out.push(mapOwner(r));
+  return out;
+}
+
+export async function getOwnerAccount(id: string): Promise<AppUser | null> {
+  const db = await openMeta();
+  const row = await db.getFirstAsync<any>(
+    "SELECT * FROM owners WHERE id = ? AND active = 1",
+    Number(id),
+  );
+  return row ? mapOwner(row) : null;
+}
+
+// People the online owner has given backup access: they can retry or stop
+// retrying held records, and turn backup back on with the owner's password.
+// Only the online owner turns backup off or changes this list. Stored with
+// the id of the owner who gave it: if the online owner changes, their
+// predecessor's list no longer counts.
+const BACKUP_ACCESS_KEY = "backup_access";
+
+export async function getBackupAccessIds(ownerId: string): Promise<string[]> {
+  const raw = (await getMetaSettings())[BACKUP_ACCESS_KEY];
+  try {
+    const saved = JSON.parse(raw || "{}");
+    if (String(saved?.owner) !== ownerId || !Array.isArray(saved?.ids)) return [];
+    return saved.ids.map(String);
+  } catch {
+    return [];
+  }
+}
+
+export async function setBackupAccess(
+  ownerId: string,
+  id: string,
+  allowed: boolean,
+): Promise<void> {
+  const ids = new Set(await getBackupAccessIds(ownerId));
+  if (allowed) ids.add(id);
+  else ids.delete(id);
+  await setMetaSetting(
+    BACKUP_ACCESS_KEY,
+    JSON.stringify({ owner: ownerId, ids: [...ids] }),
+  );
+}
+
 export async function ownerIdByEmail(email: string): Promise<string | null> {
   const db = await openMeta();
   const row = await db.getFirstAsync<{ id: number }>(

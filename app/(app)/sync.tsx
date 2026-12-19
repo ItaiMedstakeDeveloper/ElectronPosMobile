@@ -1,4 +1,4 @@
-import React, { useCallback, useState } from "react";
+import React, { useCallback, useEffect, useState } from "react";
 import {
   View,
   Text,
@@ -13,8 +13,10 @@ import { colors, spacing, radius } from "@/theme";
 import { notify, confirmAction } from "@/lib/confirm";
 import { useAuth } from "@/context/AuthContext";
 import * as meta from "@/db/meta";
+import type { AppUser } from "@/data/mockData";
 import {
   SYNC_CATEGORIES,
+  getOnlineOwnerId,
   useSyncState,
   refreshSyncState,
   syncNow,
@@ -33,14 +35,18 @@ type IoniconName = React.ComponentProps<typeof Ionicons>["name"];
 export default function SyncScreen() {
   const sync = useSyncState();
   const [busy, setBusy] = useState(false);
-  // Only the shop's online owner (first to register) can turn online backup
-  // on/off or drop held records. Everyone else sees the status.
-  const { isOnlineOwner } = useAuth();
+  // The shop's online owner (first to register) manages online backup and
+  // can give others backup access. Those people can retry / stop retrying
+  // held records and turn backup back on with the owner's password, but not
+  // turn it off. Everyone else sees the status.
+  const { isOnlineOwner, canManageBackup, refreshBackupAccess } = useAuth();
 
   // Re-check counts and connection whenever the screen is opened, then every
-  // 15 seconds while it stays open.
+  // 15 seconds while it stays open. Backup access is re-checked on opening too,
+  // so access given while someone is logged in shows without logging out.
   useFocusEffect(
     useCallback(() => {
+      refreshBackupAccess();
       refreshSyncState();
       const id = setInterval(() => refreshSyncState(), 15000);
       return () => clearInterval(id);
@@ -93,8 +99,13 @@ export default function SyncScreen() {
             </Text>
           </View>
         </Card>
-      ) : isOnlineOwner ? (
-        <AccountCard signedIn={sync.signedIn} account={sync.account} />
+      ) : canManageBackup ? (
+        <AccountCard
+          signedIn={sync.signedIn}
+          account={sync.account}
+          linkError={sync.linkError}
+          isOwner={isOnlineOwner}
+        />
       ) : (
         <Card style={s.notice}>
           <Ionicons name="lock-closed-outline" size={22} color="#8a6d00" />
@@ -105,14 +116,16 @@ export default function SyncScreen() {
                 : "Online backup is off"}
             </Text>
             <Text style={s.noticeText}>
-              Only the shop's online owner can manage online backup: the person
-              it runs under (the first to register on this device, if it isn't
-              on yet). Sales made here still upload automatically while it's
-              on.
+              Only the shop's online owner, or people they give backup access,
+              can manage online backup. The online owner is the person it runs
+              under (the first to register on this device, if it isn't on yet).
+              Sales made here still upload automatically while it's on.
             </Text>
           </View>
         </Card>
       )}
+
+      {sync.configured && isOnlineOwner && <BackupAccessCard />}
 
       {sync.lastError && (
         <Card style={s.errorCard}>
@@ -141,43 +154,99 @@ export default function SyncScreen() {
         disabled={!canSync}
       />
 
-      {isOnlineOwner && sync.needsReview.length > 0 && (
-        <NeedsReview items={sync.needsReview} />
+      {sync.needsReview.length > 0 && (
+        <NeedsReview items={sync.needsReview} canAct={canManageBackup} />
       )}
     </Screen>
   );
 }
 
+// Wrong owner-password attempts on this form (kept for as long as the app is
+// open). After a few, each further try has to wait longer, so the owner's
+// password can't simply be guessed by someone with backup access.
+const passwordTries = { failed: 0, lockedUntil: 0 };
+const FREE_TRIES = 3;
+const lockSeconds = (failed: number) =>
+  failed < FREE_TRIES ? 0 : Math.min(30 * 2 ** (failed - FREE_TRIES), 3600);
+
 // Sign in to (or create) the online account the shop's data is stored under.
+// Shown to the online owner and to people with backup access. It always uses
+// the ONLINE OWNER's login, so backup can't be moved to anyone else's account
+// from here; only the owner can turn it off.
 function AccountCard({
   signedIn,
   account,
+  linkError,
+  isOwner,
 }: {
   signedIn: boolean;
   account: string | null;
+  linkError: string | null; // why the last attempt (e.g. right after login) failed
+  isOwner: boolean;
 }) {
   const { user } = useAuth();
-  // Always the signed-in owner's own login (only the online owner sees this
-  // card): the backup can't be moved to another person's account from here.
-  const email = user?.role === "admin" ? (user.email ?? "") : "";
+  const [owner, setOwner] = useState<AppUser | null>(isOwner ? user : null);
+  // "missing" = the online owner's login couldn't be found on this device.
+  const [ownerState, setOwnerState] = useState<"loading" | "found" | "missing">(
+    isOwner ? "found" : "loading",
+  );
+  useEffect(() => {
+    if (isOwner) {
+      setOwner(user);
+      setOwnerState("found");
+      return;
+    }
+    let live = true;
+    getOnlineOwnerId()
+      .then((id) => (id ? meta.getOwnerAccount(id) : null))
+      .then((o) => {
+        if (!live) return;
+        setOwner(o);
+        setOwnerState(o?.email ? "found" : "missing");
+      })
+      .catch((e) => {
+        console.warn("Could not look up the online owner", e);
+        if (live) setOwnerState("missing");
+      });
+    return () => {
+      live = false;
+    };
+  }, [isOwner, user]);
+  const email = owner?.email ?? "";
   const [password, setPassword] = useState("");
   const [busy, setBusy] = useState(false);
 
   const submit = async () => {
-    if (!email || !password) {
-      notify("Enter your password.", "Online backup");
-      return;
-    }
-    setBusy(true);
-    const owner = await meta.authenticateOwner(email, password).catch(() => null);
-    if (!owner || owner.id !== user?.id) {
-      setBusy(false);
+    if (!email) {
       notify(
-        "That password is wrong. Use the password you log in to this app with.",
+        "The shop owner's login couldn't be found on this device, so backup can't be turned on from here.",
         "Online backup",
       );
       return;
     }
+    if (!password) {
+      notify(
+        isOwner ? "Enter your password." : "Enter the owner's password.",
+        "Online backup",
+      );
+      return;
+    }
+    const wait = Math.ceil((passwordTries.lockedUntil - Date.now()) / 1000);
+    if (wait > 0) {
+      notify(`Too many wrong passwords. Try again in ${wait} seconds.`, "Online backup");
+      return;
+    }
+    setBusy(true);
+    const ok = await meta.authenticateOwner(email, password).catch(() => null);
+    if (!ok || ok.id !== owner?.id) {
+      setBusy(false);
+      passwordTries.failed++;
+      passwordTries.lockedUntil = Date.now() + lockSeconds(passwordTries.failed) * 1000;
+      notify("That password is wrong.", "Online backup");
+      return;
+    }
+    passwordTries.failed = 0;
+    passwordTries.lockedUntil = 0;
     const res = await linkCloudAccount(email, password);
     setBusy(false);
     notify(res.ok ? res.message : res.error, "Online backup");
@@ -192,20 +261,22 @@ function AccountCard({
           <Text style={s.catLabel}>Backed up under</Text>
           <Text style={s.catSub}>{account ?? "Signed in"}</Text>
         </View>
-        <Button
-          title="Sign out"
-          variant="outline"
-          onPress={() =>
-            confirmAction(
-              "Turn off online backup on this device? Backup stops until the owner logs in again. Data on this device is kept.",
-              () => {
-                signOut();
-              },
-              "Sign out",
-              "Sign out",
-            )
-          }
-        />
+        {isOwner && (
+          <Button
+            title="Sign out"
+            variant="outline"
+            onPress={() =>
+              confirmAction(
+                "Turn off online backup on this device? Backup stops until the owner logs in again. Data on this device is kept.",
+                () => {
+                  signOut();
+                },
+                "Sign out",
+                "Sign out",
+              )
+            }
+          />
+        )}
       </Card>
     );
   }
@@ -214,14 +285,27 @@ function AccountCard({
     <Card>
       <Text style={s.noticeTitle}>Turn on online backup</Text>
       <Text style={[s.noticeText, { marginBottom: spacing.md }]}>
-        Online backup uses your login. Enter the password you log in to this
-        app with.
+        {isOwner
+          ? "Online backup uses your login. Enter the password you log in to this app with."
+          : "Online backup uses the shop owner's login. Enter their password to turn it back on."}
       </Text>
-      <Text style={s.catLabel}>{email}</Text>
+      {linkError ? (
+        <Text style={[s.noticeText, { color: colors.danger, marginBottom: spacing.md }]}>
+          Last attempt: {linkError}
+        </Text>
+      ) : null}
+      {ownerState === "missing" ? (
+        <Text style={[s.noticeText, { color: colors.danger }]}>
+          The shop owner's login couldn't be found on this device. Ask the
+          owner to log in once to turn backup back on.
+        </Text>
+      ) : (
+        <Text style={s.catLabel}>{email}</Text>
+      )}
       <TextField
-        label="Password"
+        label={isOwner ? "Password" : "Owner's password"}
         icon="lock-closed-outline"
-        placeholder="Your login password"
+        placeholder={isOwner ? "Your login password" : "The owner's login password"}
         secureTextEntry
         value={password}
         onChangeText={setPassword}
@@ -234,6 +318,80 @@ function AccountCard({
         disabled={busy}
         style={{ marginTop: spacing.md }}
       />
+    </Card>
+  );
+}
+
+// Online owner only: give other people who registered on this device backup
+// access, or take it away.
+function BackupAccessCard() {
+  const { user } = useAuth();
+  const [people, setPeople] = useState<AppUser[]>([]);
+  const [allowed, setAllowed] = useState<string[]>([]);
+
+  const load = useCallback(async () => {
+    const [all, ids] = await Promise.all([
+      meta.listOwnerAccounts(),
+      user ? meta.getBackupAccessIds(user.id) : Promise.resolve([] as string[]),
+    ]);
+    setPeople(all.filter((p) => p.id !== user?.id));
+    setAllowed(ids);
+  }, [user]);
+
+  useEffect(() => {
+    load().catch(console.error);
+  }, [load]);
+
+  if (people.length === 0) return null;
+
+  const toggle = async (p: AppUser, allow: boolean) => {
+    if (!user) return;
+    // Saved against this owner: if the online owner ever changes, the list
+    // doesn't carry over.
+    await meta.setBackupAccess(user.id, p.id, allow);
+    await load();
+  };
+
+  return (
+    <Card>
+      <Text style={s.noticeTitle}>Backup access</Text>
+      <Text style={[s.noticeText, { marginBottom: spacing.sm }]}>
+        People with access can retry or stop retrying records that failed to
+        upload, and turn backup back on with your password. Only you can turn
+        it off or change who has access.
+      </Text>
+      {people.map((p, idx) => {
+        const has = allowed.includes(p.id);
+        return (
+          <View key={p.id} style={[s.catRow, idx < people.length - 1 && s.divider]}>
+            <Ionicons
+              name={has ? "shield-checkmark-outline" : "person-outline"}
+              size={22}
+              color={has ? colors.success : colors.textMuted}
+            />
+            <View style={{ flex: 1 }}>
+              <Text style={s.catLabel}>{p.name}</Text>
+              <Text style={s.catSub}>{p.email ?? ""}</Text>
+            </View>
+            <Button
+              title={has ? "Remove" : "Give access"}
+              variant={has ? "outline" : "primary"}
+              onPress={() =>
+                has
+                  ? confirmAction(
+                      `Take backup access away from ${p.name}?`,
+                      () => {
+                        void toggle(p, false);
+                      },
+                      "Remove access",
+                      "Remove",
+                    )
+                  : void toggle(p, true)
+              }
+            />
+          </View>
+        );
+      })}
     </Card>
   );
 }
@@ -312,7 +470,8 @@ function CategoryRow({
   );
 }
 
-function NeedsReview({ items }: { items: ReviewItem[] }) {
+// Everyone sees what failed and why; only the online owner can act on it.
+function NeedsReview({ items, canAct }: { items: ReviewItem[]; canAct: boolean }) {
   return (
     <Card style={s.review}>
       <View style={s.reviewHead}>
@@ -320,8 +479,9 @@ function NeedsReview({ items }: { items: ReviewItem[] }) {
         <Badge text={String(items.length)} tone="danger" />
       </View>
       <Text style={s.reviewText}>
-        These records were kept safely on this device and need an
-        administrator's decision.
+        {canAct
+          ? "These records were kept safely on this device and need your decision."
+          : "These records were kept safely on this device. The shop's online owner can retry them."}
       </Text>
       {items.map((r) => (
         <View key={r.id} style={s.reviewItem}>
@@ -329,7 +489,7 @@ function NeedsReview({ items }: { items: ReviewItem[] }) {
           <Text style={s.catSub}>
             Tried {r.attempts === 1 ? "once" : `${r.attempts} times`} · {r.error}
           </Text>
-          <View style={s.reviewActions}>
+          {canAct && <View style={s.reviewActions}>
             <Button
               title="Retry"
               icon="refresh-outline"
@@ -342,7 +502,7 @@ function NeedsReview({ items }: { items: ReviewItem[] }) {
               variant="outline"
               onPress={() =>
                 confirmAction(
-                  "Stop trying to upload this record? It stays on this device but won't be sent to the cloud unless it's edited again.",
+                  "Stop trying to upload this change? At the next sync this device takes the online copy of the record instead (if it was never uploaded, it stays here as it is).",
                   () => {
                     stopRetryingReviewItem(r.id);
                   },
@@ -352,7 +512,7 @@ function NeedsReview({ items }: { items: ReviewItem[] }) {
               }
               style={{ flex: 1 }}
             />
-          </View>
+          </View>}
         </View>
       ))}
     </Card>

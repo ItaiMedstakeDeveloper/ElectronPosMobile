@@ -124,6 +124,8 @@ export type SyncState = {
   syncing: boolean;
   lastSyncedAt: string | null; // ISO time of this shop's last successful sync
   lastError: string | null;
+  // Why turning on online backup last failed (null = it worked, or not tried).
+  linkError: string | null;
   categories: Record<SyncCategoryKey, CategoryState>;
   needsReview: ReviewItem[];
 };
@@ -150,6 +152,7 @@ let state: SyncState = {
   syncing: false,
   lastSyncedAt: null,
   lastError: null,
+  linkError: null,
   categories: emptyCategories(),
   needsReview: [],
 };
@@ -242,7 +245,9 @@ export async function getOnlineOwnerId(): Promise<string | null> {
   const saved = (await meta.getMetaSettings())[meta.ONLINE_OWNER_KEY];
   if (saved && (await meta.isActiveOwnerId(saved))) return saved;
   const session = await readSession();
-  const linked = session.account ? await meta.ownerIdByEmail(session.account) : null;
+  const linked = session.account
+    ? await meta.ownerIdByEmail(session.account)
+    : null;
   if (linked) {
     await meta.setMetaSetting(meta.ONLINE_OWNER_KEY, linked);
     return linked;
@@ -261,12 +266,15 @@ export async function refreshSyncState(): Promise<void> {
   // If .env now points at a different Supabase project, re-queue this shop's
   // data first so it shows as waiting to upload, not "Synced". Skipped while
   // a shop switch or restore is changing the files.
-  if (conn && hasSupabaseKeys() && paused === 0 && db.getActiveDbFile() === file) {
+  if (
+    conn &&
+    hasSupabaseKeys() &&
+    paused === 0 &&
+    db.getActiveDbFile() === file
+  ) {
     await relinkToCloud(conn, SUPABASE_URL, (fn) =>
       db.withSyncWriteTxn(fn, file),
-    ).catch((e) =>
-      console.warn("Sync: could not relink to project", e),
-    );
+    ).catch((e) => console.warn("Sync: could not relink to project", e));
   }
   const [counts, outbox, held, ctl, session, online] = await Promise.all([
     db
@@ -276,9 +284,9 @@ export async function refreshSyncState(): Promise<void> {
     conn ? listHeld(conn).catch(() => []) : Promise.resolve([]),
     conn
       ? conn
-          .getFirstAsync<{ last_synced_at: string | null }>(
-            "SELECT last_synced_at FROM sync_control WHERE id = 1",
-          )
+          .getFirstAsync<{
+            last_synced_at: string | null;
+          }>("SELECT last_synced_at FROM sync_control WHERE id = 1")
           .catch(() => null)
       : Promise.resolve(null),
     readSession(),
@@ -337,13 +345,27 @@ export type SyncResult =
 // password. Called quietly after the owner logs in or registers (see
 // AuthContext), and from the Sync screen if that didn't work (e.g. offline).
 // Signs in, or creates the account the first time. Leaves a different
-// account that's already signed in on this device alone.
+// account that's already signed in on this device alone. The outcome is kept
+// in the sync state (linkError), so a quiet failure after login shows on the
+// owner's Sync screen.
 export async function linkCloudAccount(
   email: string,
   password: string,
 ): Promise<SyncResult> {
+  const res = await linkCloudAccountNow(email, password);
+  setState({ linkError: res.ok ? null : res.error });
+  return res;
+}
+
+async function linkCloudAccountNow(
+  email: string,
+  password: string,
+): Promise<SyncResult> {
   if (!hasSupabaseKeys()) {
-    return { ok: false, error: "Online backup isn't available on this version." };
+    return {
+      ok: false,
+      error: "Online backup isn't available on this version.",
+    };
   }
   const address = email.trim().toLowerCase();
   try {
@@ -368,7 +390,10 @@ export async function linkCloudAccount(
       }
     }
 
-    const signedIn = await auth.signInWithPassword({ email: address, password });
+    const signedIn = await auth.signInWithPassword({
+      email: address,
+      password,
+    });
     if (!signedIn.error) {
       await refreshSyncState();
       return { ok: true, message: "Online backup is on." };
@@ -392,7 +417,8 @@ export async function linkCloudAccount(
       // The Supabase project still has "Confirm email" switched on.
       return {
         ok: false,
-        error: "Account created, but it must be confirmed from the email we sent before backup can start.",
+        error:
+          "Account created, but it must be confirmed from the email we sent before backup can start.",
       };
     }
     return { ok: true, message: "Online backup is on." };
@@ -429,7 +455,11 @@ function friendly(e: unknown): string {
   if (/relation .* does not exist|could not find the table/i.test(msg)) {
     return "The online database isn't set up yet. Run supabase/schema.sql in the Supabase SQL Editor.";
   }
-  if (/could not find the .* (column|function)|function .* does not exist/i.test(msg)) {
+  if (
+    /could not find the .* (column|function)|function .* does not exist/i.test(
+      msg,
+    )
+  ) {
     return "The online database is out of date for this version of the app. Run the latest supabase/schema.sql in the Supabase SQL Editor.";
   }
   return msg;
@@ -456,7 +486,10 @@ const CLOUD_META = new Set([
   "server_updated_at",
 ]);
 
-function toRemoteRow(table: SyncTable, row: Record<string, unknown>): RemoteRow {
+function toRemoteRow(
+  table: SyncTable,
+  row: Record<string, unknown>,
+): RemoteRow {
   const values: Record<string, unknown> = {};
   for (const [k, v] of Object.entries(row)) {
     if (!CLOUD_META.has(k)) values[k] = v;
@@ -560,7 +593,10 @@ export async function pauseSync<T>(fn: () => Promise<T>): Promise<T> {
 // Calls made while a sync is running share its result.
 export function syncNow(): Promise<SyncResult> {
   if (paused > 0 && !running) {
-    return Promise.resolve({ ok: false, error: "Sync is paused for a moment. Try again." });
+    return Promise.resolve({
+      ok: false,
+      error: "Sync is paused for a moment. Try again.",
+    });
   }
   if (!running) {
     running = runSync().finally(() => {
@@ -688,7 +724,12 @@ async function autoSync(force: boolean): Promise<void> {
   autoChecking = true;
   try {
     const now = Date.now();
-    if (!force && lastAutoServerError && now - lastAutoAttempt < AUTO_BACKOFF_MS) return;
+    if (
+      !force &&
+      lastAutoServerError &&
+      now - lastAutoAttempt < AUTO_BACKOFF_MS
+    )
+      return;
     if (!(await readSession()).signedIn) return;
     const outbox = await db.getSyncOutboxCounts().catch(() => null);
     const waiting = outbox

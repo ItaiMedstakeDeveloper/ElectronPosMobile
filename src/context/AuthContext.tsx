@@ -1,8 +1,9 @@
-import React, { createContext, useContext, useMemo, useRef, useState } from 'react';
+import React, { createContext, useContext, useEffect, useMemo, useRef, useState } from 'react';
 import * as db from '@/db/db';
 import * as meta from '@/db/meta';
 import type { AppUser, UserRole } from '@/data/mockData';
 import { getOnlineOwnerId, linkCloudAccount } from '@/lib/sync';
+import { useShop } from '@/context/ShopContext';
 
 type BackupRole = { owner: boolean; access: boolean };
 const NO_BACKUP_ROLE: BackupRole = { owner: false, access: false };
@@ -54,6 +55,9 @@ type SignInResult = Ok | Err;
 type AuthState = {
   user: AppUser | null;
   role: Role | null;
+  // True while the app is opening and checking for a remembered login: wait
+  // before deciding to show the login screen.
+  restoring: boolean;
   // The signed-in user is the shop's online owner (manages online backup).
   isOnlineOwner: boolean;
   // The online owner, or someone they gave backup access: can retry / stop
@@ -84,6 +88,10 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
   // Who is signed in right now, for checks started later (refreshBackupAccess
   // may be called from a screen holding an older copy of this context).
   const userRef = useRef<AppUser | null>(null);
+  const [restoring, setRestoring] = useState(true);
+  const { ready: shopReady, activeShopId } = useShop();
+  const shopIdRef = useRef<string | null>(null);
+  shopIdRef.current = activeShopId;
 
   // Work out the backup role of `authed`. May need the internet (reading the
   // backup session), so it runs after sign-in, never holding it up.
@@ -106,12 +114,77 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
     setBackupAccess(false);
     setUser(authed);
     checkBackupRole(authed, seq, email && password ? { email, password } : undefined);
+    remember(authed, seq);
   };
+
+  // Saved-login writes run one after another, in order, so a quick sign-out
+  // and new login always leave the last one saved.
+  const sessionWrites = useRef<Promise<void>>(Promise.resolve());
+  const writeSession = (op: () => Promise<void>) => {
+    sessionWrites.current = sessionWrites.current
+      .then(op)
+      .catch((e) => console.warn('Could not save the login', e));
+  };
+
+  // Save who logged in, so reopening the app comes straight back in. A
+  // failure only means the next reopen asks for the login again.
+  const remember = (authed: AppUser, seq: number) => {
+    const shopId = shopIdRef.current;
+    const session: meta.SavedSession | null =
+      authed.role === 'admin'
+        ? { kind: 'owner', id: authed.id }
+        : shopId
+          ? { kind: 'staff', id: authed.id, shopId }
+          : null;
+    writeSession(async () => {
+      if (seq !== loginSeq.current) return; // signed out (or in again) since
+      if (session) await meta.saveSession(session);
+      else await meta.clearSession();
+    });
+  };
+
+  // Opening the app: log the remembered user back in, if their account is
+  // still there and active. Waits for the shop to be open (staff are looked
+  // up in its file). Runs once.
+  const restoreStarted = useRef(false);
+  useEffect(() => {
+    if (!shopReady || restoreStarted.current) return;
+    restoreStarted.current = true;
+    const seq = loginSeq.current;
+    void (async () => {
+      try {
+        const saved = await meta.loadSession();
+        if (!saved) return;
+        const found =
+          saved.kind === 'owner'
+            ? await meta.getOwnerAccount(saved.id)
+            : saved.shopId === activeShopId
+              ? await db.getActiveStaffUser(saved.id)
+              : null;
+        if (seq !== loginSeq.current) return; // someone logged in meanwhile
+        if (!found) {
+          writeSession(() => meta.clearSession()); // deactivated, deleted, or another shop
+          return;
+        }
+        const restoredSeq = ++loginSeq.current;
+        userRef.current = found;
+        setUser(found);
+        // No password here, so online backup isn't re-linked: it keeps its own
+        // saved session (and the Sync screen offers to link if that's gone).
+        checkBackupRole(found, restoredSeq);
+      } catch (e) {
+        console.warn('Could not restore the login', e);
+      } finally {
+        setRestoring(false);
+      }
+    })();
+  }, [shopReady, activeShopId]);
 
   const value = useMemo<AuthState>(
     () => ({
       user,
       role: user?.role ?? null,
+      restoring,
       isOnlineOwner: onlineOwner,
       canManageBackup: backupAccess,
       refreshBackupAccess: () => {
@@ -179,9 +252,10 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
         setUser(null);
         setOnlineOwner(false);
         setBackupAccess(false);
+        writeSession(() => meta.clearSession());
       },
     }),
-    [user, onlineOwner, backupAccess]
+    [user, onlineOwner, backupAccess, restoring]
   );
 
   return <AuthContext.Provider value={value}>{children}</AuthContext.Provider>;

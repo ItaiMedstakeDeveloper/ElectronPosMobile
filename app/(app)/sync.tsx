@@ -82,7 +82,11 @@ export default function SyncScreen() {
             pressed && { opacity: 0.8 },
           ]}
         >
-          <Ionicons name="cloud-download-outline" size={22} color={colors.primary} />
+          <Ionicons
+            name="cloud-download-outline"
+            size={22}
+            color={colors.primary}
+          />
         </Pressable>
       }
     >
@@ -94,8 +98,8 @@ export default function SyncScreen() {
           <View style={{ flex: 1 }}>
             <Text style={s.noticeTitle}>Cloud sync isn't connected yet</Text>
             <Text style={s.noticeText}>
-              Your data is safe on this device. Add the Supabase keys to .env
-              to switch on sync.
+              Your data is safe on this device. Add the Supabase keys to .env to
+              switch on sync.
             </Text>
           </View>
         </Card>
@@ -129,7 +133,11 @@ export default function SyncScreen() {
 
       {sync.lastError && (
         <Card style={s.errorCard}>
-          <Ionicons name="alert-circle-outline" size={20} color={colors.danger} />
+          <Ionicons
+            name="alert-circle-outline"
+            size={20}
+            color={colors.danger}
+          />
           <Text style={[s.noticeText, { flex: 1, marginTop: 0 }]}>
             Last sync failed: {sync.lastError}
           </Text>
@@ -233,7 +241,10 @@ function AccountCard({
     }
     const wait = Math.ceil((passwordTries.lockedUntil - Date.now()) / 1000);
     if (wait > 0) {
-      notify(`Too many wrong passwords. Try again in ${wait} seconds.`, "Online backup");
+      notify(
+        `Too many wrong passwords. Try again in ${wait} seconds.`,
+        "Online backup",
+      );
       return;
     }
     setBusy(true);
@@ -241,7 +252,8 @@ function AccountCard({
     if (!ok || ok.id !== owner?.id) {
       setBusy(false);
       passwordTries.failed++;
-      passwordTries.lockedUntil = Date.now() + lockSeconds(passwordTries.failed) * 1000;
+      passwordTries.lockedUntil =
+        Date.now() + lockSeconds(passwordTries.failed) * 1000;
       notify("That password is wrong.", "Online backup");
       return;
     }
@@ -256,7 +268,11 @@ function AccountCard({
   if (signedIn) {
     return (
       <Card style={s.accountRow}>
-        <Ionicons name="person-circle-outline" size={26} color={colors.primary} />
+        <Ionicons
+          name="person-circle-outline"
+          size={26}
+          color={colors.primary}
+        />
         <View style={{ flex: 1 }}>
           <Text style={s.catLabel}>Backed up under</Text>
           <Text style={s.catSub}>{account ?? "Signed in"}</Text>
@@ -290,14 +306,19 @@ function AccountCard({
           : "Online backup uses the shop owner's login. Enter their password to turn it back on."}
       </Text>
       {linkError ? (
-        <Text style={[s.noticeText, { color: colors.danger, marginBottom: spacing.md }]}>
+        <Text
+          style={[
+            s.noticeText,
+            { color: colors.danger, marginBottom: spacing.md },
+          ]}
+        >
           Last attempt: {linkError}
         </Text>
       ) : null}
       {ownerState === "missing" ? (
         <Text style={[s.noticeText, { color: colors.danger }]}>
-          The shop owner's login couldn't be found on this device. Ask the
-          owner to log in once to turn backup back on.
+          The shop owner's login couldn't be found on this device. Ask the owner
+          to log in once to turn backup back on.
         </Text>
       ) : (
         <Text style={s.catLabel}>{email}</Text>
@@ -305,7 +326,9 @@ function AccountCard({
       <TextField
         label={isOwner ? "Password" : "Owner's password"}
         icon="lock-closed-outline"
-        placeholder={isOwner ? "Your login password" : "The owner's login password"}
+        placeholder={
+          isOwner ? "Your login password" : "The owner's login password"
+        }
         secureTextEntry
         value={password}
         onChangeText={setPassword}
@@ -357,13 +380,16 @@ function BackupAccessCard() {
       <Text style={s.noticeTitle}>Backup access</Text>
       <Text style={[s.noticeText, { marginBottom: spacing.sm }]}>
         People with access can retry or stop retrying records that failed to
-        upload, and turn backup back on with your password. Only you can turn
-        it off or change who has access.
+        upload, and turn backup back on with your password. Only you can turn it
+        off or change who has access.
       </Text>
       {people.map((p, idx) => {
         const has = allowed.includes(p.id);
         return (
-          <View key={p.id} style={[s.catRow, idx < people.length - 1 && s.divider]}>
+          <View
+            key={p.id}
+            style={[s.catRow, idx < people.length - 1 && s.divider]}
+          >
             <Ionicons
               name={has ? "shield-checkmark-outline" : "person-outline"}
               size={22}
@@ -405,7 +431,11 @@ function ConnectionRow({
 }) {
   const label = online === null ? "Checking…" : online ? "Online" : "Offline";
   const dot =
-    online === null ? colors.textMuted : online ? colors.success : colors.danger;
+    online === null
+      ? colors.textMuted
+      : online
+        ? colors.success
+        : colors.danger;
   return (
     <View style={s.connRow}>
       {online === null ? (
@@ -414,17 +444,31 @@ function ConnectionRow({
         <View style={[s.dot, { backgroundColor: dot }]} />
       )}
       <Text style={s.connText}>{label}</Text>
-      <Text style={s.connMuted}>· Last synced {formatSyncTime(lastSyncedAt)}</Text>
+      <Text style={s.connMuted}>
+        · Last synced {formatSyncTime(lastSyncedAt)}
+      </Text>
     </View>
   );
 }
 
 const STATUS_LOOK: Record<
   CategoryState["status"],
-  { icon: IoniconName; color: string; tone: "muted" | "success" | "danger" | "accent" }
+  {
+    icon: IoniconName;
+    color: string;
+    tone: "muted" | "success" | "danger" | "accent";
+  }
 > = {
-  not_configured: { icon: "cloud-offline-outline", color: colors.textMuted, tone: "muted" },
-  synced: { icon: "checkmark-circle-outline", color: colors.success, tone: "success" },
+  not_configured: {
+    icon: "cloud-offline-outline",
+    color: colors.textMuted,
+    tone: "muted",
+  },
+  synced: {
+    icon: "checkmark-circle-outline",
+    color: colors.success,
+    tone: "success",
+  },
   pending: { icon: "time-outline", color: "#8a6d00", tone: "accent" },
   syncing: { icon: "sync-outline", color: colors.primary, tone: "muted" },
   error: { icon: "alert-circle-outline", color: colors.danger, tone: "danger" },
@@ -462,7 +506,9 @@ function CategoryRow({
         <Text style={s.catLabel}>{label}</Text>
         <Text style={s.catSub}>
           {state.records} record{state.records === 1 ? "" : "s"} on this device
-          {state.pending > 0 ? ` · ${state.pending} change${state.pending === 1 ? "" : "s"} to upload` : ""}
+          {state.pending > 0
+            ? ` · ${state.pending} change${state.pending === 1 ? "" : "s"} to upload`
+            : ""}
         </Text>
       </View>
       <Badge text={badgeText(state)} tone={look.tone} />
@@ -471,7 +517,13 @@ function CategoryRow({
 }
 
 // Everyone sees what failed and why; only the online owner can act on it.
-function NeedsReview({ items, canAct }: { items: ReviewItem[]; canAct: boolean }) {
+function NeedsReview({
+  items,
+  canAct,
+}: {
+  items: ReviewItem[];
+  canAct: boolean;
+}) {
   return (
     <Card style={s.review}>
       <View style={s.reviewHead}>
@@ -487,32 +539,35 @@ function NeedsReview({ items, canAct }: { items: ReviewItem[]; canAct: boolean }
         <View key={r.id} style={s.reviewItem}>
           <Text style={s.catLabel}>{r.title}</Text>
           <Text style={s.catSub}>
-            Tried {r.attempts === 1 ? "once" : `${r.attempts} times`} · {r.error}
+            Tried {r.attempts === 1 ? "once" : `${r.attempts} times`} ·{" "}
+            {r.error}
           </Text>
-          {canAct && <View style={s.reviewActions}>
-            <Button
-              title="Retry"
-              icon="refresh-outline"
-              onPress={() => retryReviewItem(r.id)}
-              style={{ flex: 1 }}
-            />
-            <Button
-              title="Stop retrying"
-              icon="ban-outline"
-              variant="outline"
-              onPress={() =>
-                confirmAction(
-                  "Stop trying to upload this change? At the next sync this device takes the online copy of the record instead (if it was never uploaded, it stays here as it is).",
-                  () => {
-                    stopRetryingReviewItem(r.id);
-                  },
-                  "Stop retrying",
-                  "Stop retrying",
-                )
-              }
-              style={{ flex: 1 }}
-            />
-          </View>}
+          {canAct && (
+            <View style={s.reviewActions}>
+              <Button
+                title="Retry"
+                icon="refresh-outline"
+                onPress={() => retryReviewItem(r.id)}
+                style={{ flex: 1 }}
+              />
+              <Button
+                title="Stop retrying"
+                icon="ban-outline"
+                variant="outline"
+                onPress={() =>
+                  confirmAction(
+                    "Stop trying to upload this change? At the next sync this device takes the online copy of the record instead (if it was never uploaded, it stays here as it is).",
+                    () => {
+                      stopRetryingReviewItem(r.id);
+                    },
+                    "Stop retrying",
+                    "Stop retrying",
+                  )
+                }
+                style={{ flex: 1 }}
+              />
+            </View>
+          )}
         </View>
       ))}
     </Card>
@@ -561,7 +616,11 @@ const s = StyleSheet.create({
   divider: { borderBottomWidth: 1, borderBottomColor: colors.border },
   catLabel: { fontSize: 16, fontWeight: "600", color: colors.text },
   catSub: { fontSize: 12, color: colors.textMuted, marginTop: 2 },
-  review: { borderWidth: 1, borderColor: colors.border, borderRadius: radius.lg },
+  review: {
+    borderWidth: 1,
+    borderColor: colors.border,
+    borderRadius: radius.lg,
+  },
   reviewHead: {
     flexDirection: "row",
     alignItems: "center",
@@ -576,5 +635,9 @@ const s = StyleSheet.create({
     paddingTop: spacing.md,
     gap: 2,
   },
-  reviewActions: { flexDirection: "row", gap: spacing.sm, marginTop: spacing.sm },
+  reviewActions: {
+    flexDirection: "row",
+    gap: spacing.sm,
+    marginTop: spacing.sm,
+  },
 });

@@ -6,6 +6,7 @@ import {
   Pressable,
   KeyboardAvoidingView,
   Platform,
+  ActivityIndicator,
 } from 'react-native';
 import { Ionicons } from '@expo/vector-icons';
 import { SafeAreaView } from 'react-native-safe-area-context';
@@ -19,7 +20,7 @@ type Tab = 'admin' | 'cashier';
 
 export default function SignIn() {
   const router = useRouter();
-  const { role, signInAdmin, signInCashier } = useAuth();
+  const { role, restoring, signInAdmin, signInCashier } = useAuth();
   const [tab, setTab] = useState<Tab>('admin');
 
   // Admin fields
@@ -34,6 +35,14 @@ export default function SignIn() {
 
   // Already signed in → bounce to the right home for the role.
   if (role) return <Redirect href={homeFor(role) as any} />;
+  // Opening the app: checking for a remembered login first.
+  if (restoring) {
+    return (
+      <View style={s.restoring}>
+        <ActivityIndicator color={colors.primary} />
+      </View>
+    );
+  }
 
   const switchTab = (t: Tab) => {
     setTab(t);
@@ -214,6 +223,7 @@ function SegmentButton({
 
 const s = StyleSheet.create({
   safe: { flex: 1, backgroundColor: colors.sidebar },
+  restoring: { flex: 1, alignItems: 'center', justifyContent: 'center', backgroundColor: colors.sidebar },
   flex: { flex: 1 },
   scroll: { flexGrow: 1, justifyContent: 'center', padding: spacing.lg },
   card: {

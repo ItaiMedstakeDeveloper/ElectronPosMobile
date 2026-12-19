@@ -1061,6 +1061,17 @@ export async function authenticateManager(
   return ok ? mapUser(row) : null;
 }
 
+// A manager or cashier of the active shop, if still active: used to log them
+// back in when the app is reopened (meta.loadSession).
+export async function getActiveStaffUser(id: string): Promise<AppUser | null> {
+  const db = await open();
+  const row = await db.getFirstAsync<any>(
+    "SELECT * FROM users WHERE id = ? AND active = 1 AND role IN ('manager', 'cashier')",
+    Number(id),
+  );
+  return row ? mapUser(row) : null;
+}
+
 // Cashier sign-in: phone + numeric passcode. Only matches cashier accounts.
 export async function authenticateCashier(
   phone: string,

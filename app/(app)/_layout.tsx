@@ -1,5 +1,10 @@
 import React, { useEffect, useState } from "react";
-import { View, StyleSheet, useWindowDimensions } from "react-native";
+import {
+  View,
+  StyleSheet,
+  useWindowDimensions,
+  ActivityIndicator,
+} from "react-native";
 import { SafeAreaView } from "react-native-safe-area-context";
 import { Slot, Redirect, usePathname } from "expo-router";
 import { Sidebar } from "@/components/Sidebar";
@@ -14,7 +19,7 @@ import { startAutoSync } from "@/lib/sync";
 // Chrome for the authenticated POS. Wide screens get the persistent side rail;
 // narrow (mobile) screens get the bottom tab bar plus a slide-out drawer.
 export default function AppLayout() {
-  const { role } = useAuth();
+  const { role, restoring } = useAuth();
   const { status: licenseStatus } = useLicense();
   const { width } = useWindowDimensions();
   const pathname = usePathname();
@@ -31,6 +36,15 @@ export default function AppLayout() {
 
   // Cloud sync runs on its own while anyone is logged in (see startAutoSync).
   useEffect(() => startAutoSync(), []);
+
+  // Opening the app on a screen in here: wait for the remembered login.
+  if (!role && restoring) {
+    return (
+      <View style={[s.root, s.centered]}>
+        <ActivityIndicator color={colors.primary} />
+      </View>
+    );
+  }
 
   // Guard: no session -> back to the sign-in screen.
   if (!role) return <Redirect href="/" />;
@@ -81,6 +95,7 @@ export default function AppLayout() {
 
 const s = StyleSheet.create({
   root: { flex: 1, backgroundColor: colors.bg },
+  centered: { alignItems: "center", justifyContent: "center" },
   rowLayout: { flex: 1, flexDirection: "row" },
   colLayout: { flex: 1, flexDirection: "column" },
   content: { flex: 1 },

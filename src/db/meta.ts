@@ -335,6 +335,42 @@ export async function setMetaSetting(
   );
 }
 
+// ---- Remembered login ----
+// Who is logged in, so reopening the app (after Android closed it, or the
+// phone restarted) goes straight back in until they sign out. Never the
+// password: on reopening, the account is looked up again and must still be
+// active. Owners live in this database; managers and cashiers in a shop's
+// file, so their login also records which shop.
+export type SavedSession =
+  | { kind: "owner"; id: string }
+  | { kind: "staff"; id: string; shopId: string };
+
+const SESSION_KEY = "session";
+
+export async function saveSession(session: SavedSession): Promise<void> {
+  await setMetaSetting(SESSION_KEY, JSON.stringify(session));
+}
+
+export async function loadSession(): Promise<SavedSession | null> {
+  const raw = (await getMetaSettings())[SESSION_KEY];
+  if (!raw) return null;
+  try {
+    const s = JSON.parse(raw);
+    if (s?.kind === "owner" && s.id) return { kind: "owner", id: String(s.id) };
+    if (s?.kind === "staff" && s.id && s.shopId) {
+      return { kind: "staff", id: String(s.id), shopId: String(s.shopId) };
+    }
+  } catch {
+    /* unreadable: treated as logged out */
+  }
+  return null;
+}
+
+export async function clearSession(): Promise<void> {
+  const db = await openMeta();
+  await db.runAsync("DELETE FROM meta_settings WHERE key = ?", SESSION_KEY);
+}
+
 // ---- Shops registry ----
 export async function listShops(): Promise<Shop[]> {
   const db = await openMeta();

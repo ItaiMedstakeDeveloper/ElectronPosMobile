@@ -64,6 +64,10 @@ function open() {
   return dbPromise;
 }
 
+// The active shop's connection, for read-only report queries kept in their
+// own file (src/db/reports.ts).
+export const activeDb = () => open();
+
 // Close the active shop connection so its file can be overwritten (used by
 // restore). The next open() reopens the current active file.
 export async function closeActiveDb(): Promise<void> {

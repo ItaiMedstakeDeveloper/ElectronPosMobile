@@ -124,6 +124,16 @@ export const navSections: NavSection[] = [
         href: "/reports",
         icon: "stats-chart-outline",
       },
+      {
+        label: "Sales Reports",
+        href: "/sales-reports",
+        icon: "trending-up-outline",
+      },
+      {
+        label: "Stock Reports",
+        href: "/stock-reports",
+        icon: "cube-outline",
+      },
     ],
   },
   {

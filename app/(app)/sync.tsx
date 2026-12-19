@@ -169,10 +169,9 @@ export default function SyncScreen() {
   );
 }
 
-// Wrong owner-password attempts on this form (kept for as long as the app is
-// open). After a few, each further try has to wait longer, so the owner's
-// password can't simply be guessed by someone with backup access.
-const passwordTries = { failed: 0, lockedUntil: 0 };
+// Wrong owner-password attempts on this form are saved (meta.getPasswordTries).
+// After a few, each further try has to wait longer, so the owner's password
+// can't simply be guessed by someone with backup access.
 const FREE_TRIES = 3;
 const lockSeconds = (failed: number) =>
   failed < FREE_TRIES ? 0 : Math.min(30 * 2 ** (failed - FREE_TRIES), 3600);
@@ -239,26 +238,29 @@ function AccountCard({
       );
       return;
     }
-    const wait = Math.ceil((passwordTries.lockedUntil - Date.now()) / 1000);
+    if (busy) return;
+    setBusy(true);
+    const tries = await meta.getPasswordTries().catch(() => ({ failed: 0, lockedUntil: 0 }));
+    const wait = Math.ceil((tries.lockedUntil - Date.now()) / 1000);
     if (wait > 0) {
+      setBusy(false);
       notify(
         `Too many wrong passwords. Try again in ${wait} seconds.`,
         "Online backup",
       );
       return;
     }
-    setBusy(true);
     const ok = await meta.authenticateOwner(email, password).catch(() => null);
     if (!ok || ok.id !== owner?.id) {
+      const failed = tries.failed + 1;
+      await meta
+        .setPasswordTries({ failed, lockedUntil: Date.now() + lockSeconds(failed) * 1000 })
+        .catch((e) => console.warn("Could not save the password attempt", e));
       setBusy(false);
-      passwordTries.failed++;
-      passwordTries.lockedUntil =
-        Date.now() + lockSeconds(passwordTries.failed) * 1000;
       notify("That password is wrong.", "Online backup");
       return;
     }
-    passwordTries.failed = 0;
-    passwordTries.lockedUntil = 0;
+    await meta.setPasswordTries({ failed: 0, lockedUntil: 0 }).catch(() => {});
     const res = await linkCloudAccount(email, password);
     setBusy(false);
     notify(res.ok ? res.message : res.error, "Online backup");

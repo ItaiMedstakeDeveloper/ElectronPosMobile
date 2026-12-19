@@ -371,6 +371,25 @@ export async function clearSession(): Promise<void> {
   await db.runAsync("DELETE FROM meta_settings WHERE key = ?", SESSION_KEY);
 }
 
+// ---- Owner-password attempts ----
+// Wrong owner passwords typed on the Sync screen (by someone with backup
+// access). Saved, so closing and reopening the app doesn't reset the wait.
+export type PasswordTries = { failed: number; lockedUntil: number };
+const PASSWORD_TRIES_KEY = "owner_password_tries";
+
+export async function getPasswordTries(): Promise<PasswordTries> {
+  try {
+    const t = JSON.parse((await getMetaSettings())[PASSWORD_TRIES_KEY] || "{}");
+    return { failed: Number(t.failed) || 0, lockedUntil: Number(t.lockedUntil) || 0 };
+  } catch {
+    return { failed: 0, lockedUntil: 0 };
+  }
+}
+
+export async function setPasswordTries(t: PasswordTries): Promise<void> {
+  await setMetaSetting(PASSWORD_TRIES_KEY, JSON.stringify(t));
+}
+
 // ---- Shops registry ----
 export async function listShops(): Promise<Shop[]> {
   const db = await openMeta();

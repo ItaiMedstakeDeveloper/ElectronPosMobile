@@ -8,10 +8,12 @@ import { exportBackup, restoreBackup } from "@/lib/backup";
 import { notify, confirmAction } from "@/lib/confirm";
 import { useShop } from "@/context/ShopContext";
 import { useLicense } from "@/context/LicenseContext";
+import { useAuth } from "@/context/AuthContext";
 
 export default function Backup() {
   const { reloadAfterRestore } = useShop();
   const { refresh: refreshLicense } = useLicense();
+  const { signOut } = useAuth();
   const [busy, setBusy] = useState(false);
   const [last, setLast] = useState<string | null>(null);
 
@@ -49,8 +51,11 @@ export default function Backup() {
           await refreshLicense();
           setBusy(false);
           notify(
-            `Restore complete — ${res.shops} shop${res.shops === 1 ? "" : "s"} restored.`,
+            `Restore complete — ${res.shops} shop${res.shops === 1 ? "" : "s"} restored. Log in with an account from the backup.`,
           );
+          // The accounts are now the backup's: the person logged in may not
+          // exist in it, or their account number may be someone else's.
+          signOut();
         } else {
           setBusy(false);
           notify(res.error);

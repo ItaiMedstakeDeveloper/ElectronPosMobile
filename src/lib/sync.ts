@@ -797,6 +797,9 @@ export async function restoreFromCloud(shop: CloudShop): Promise<SyncResult> {
         throw new Error("No shop is open on this phone.");
       if ((local.dbFile || file) !== file)
         throw new Error("The shop changed. Try again.");
+      // Refuse before emptying anything: once emptied, unsynced changes in
+      // this shop's outbox are gone.
+      await meta.assertCloudIdFree(activeId, shop.id);
       // Empty first, then switch: if switching fails, the next sync just
       // fills the empty shop from its previous online copy again. (The other
       // way round could upload this phone's data into the restored shop.)

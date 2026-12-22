@@ -516,9 +516,9 @@ export async function getShop(id: string): Promise<Shop | null> {
   return row && isSafeDbFile(row.db_file) ? mapShop(row) : null;
 }
 
-// Point a shop at another online shop (Sync Data → Restore from online backup),
-// taking that shop's name. Refused if another shop here already uses it.
-export async function setShopCloudId(id: string, syncId: string, name: string): Promise<void> {
+// Throws if another shop on this phone is already linked to that online shop.
+// Restoring calls it before emptying anything, so a refused link loses no data.
+export async function assertCloudIdFree(id: string, syncId: string): Promise<void> {
   const db = await openMeta();
   const other = await db.getFirstAsync<{ id: number }>(
     "SELECT id FROM shops WHERE sync_id = ? AND id <> ?",
@@ -526,6 +526,13 @@ export async function setShopCloudId(id: string, syncId: string, name: string): 
     Number(id),
   );
   if (other) throw new Error("Another shop on this phone is already linked to that online shop.");
+}
+
+// Point a shop at another online shop (Sync Data → Restore from online backup),
+// taking that shop's name. Refused if another shop here already uses it.
+export async function setShopCloudId(id: string, syncId: string, name: string): Promise<void> {
+  await assertCloudIdFree(id, syncId);
+  const db = await openMeta();
   await db.runAsync(
     "UPDATE shops SET sync_id = ?, name = ? WHERE id = ?",
     syncId,

@@ -374,10 +374,12 @@ export async function initDb() {
   }
 
   // Seed customers once, mapping the mock records onto the migration columns.
+  // Brand-new files only, like the products above: a restored shop must not
+  // get sample customers (sync would upload them into the online shop).
   const custRow = await db.getFirstAsync<{ c: number }>(
     "SELECT COUNT(*) as c FROM customers",
   );
-  if ((custRow?.c ?? 0) === 0) {
+  if ((custRow?.c ?? 0) === 0 && !usedBefore) {
     for (const c of seed.customers) {
       await db.runAsync(
         `INSERT INTO customers
@@ -397,10 +399,11 @@ export async function initDb() {
   }
 
   // Seed suppliers once, mapping the mock records onto the migration columns.
+  // Brand-new files only (see customers above).
   const supRow = await db.getFirstAsync<{ c: number }>(
     "SELECT COUNT(*) as c FROM suppliers",
   );
-  if ((supRow?.c ?? 0) === 0) {
+  if ((supRow?.c ?? 0) === 0 && !usedBefore) {
     for (const su of seed.suppliers) {
       await db.runAsync(
         `INSERT INTO suppliers

@@ -135,8 +135,6 @@ export default function Sales() {
         setBusyId(sale.id);
         try {
           await reverseSale(sale.id);
-          await load();
-          notify(`INV-${sale.id} has been voided.`, "Sale voided");
         } catch (e) {
           console.error("Voiding failed", e);
           notify(
@@ -145,9 +143,14 @@ export default function Sales() {
               : "The sale could NOT be voided. Please try again.",
           );
           await load().catch(() => {});
-        } finally {
           setBusyId(null);
+          return;
         }
+        // The void is saved. Refreshing the list is separate: if that fails,
+        // the sale is still voided, so it mustn't be reported as a failure.
+        notify(`INV-${sale.id} has been voided.`, "Sale voided");
+        await load().catch((e) => console.error("Refreshing sales failed", e));
+        setBusyId(null);
       },
       "Void sale",
       "Void",
